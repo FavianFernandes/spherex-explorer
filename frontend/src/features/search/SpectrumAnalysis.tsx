@@ -113,6 +113,9 @@ export default function SpectrumAnalysis({ ra, dec, epochs }: Props) {
                 earlier_epoch: validEarlier,
                 later_epoch: validLater,
                 max_exposures_per_epoch: 36,
+                include_model_reconstruction: false,
+                flux_unit_mode: 'mjy_sr',
+                use_demo_fixture: false,
               })}
               className="self-end rounded-lg bg-violet-600 px-5 py-3 text-sm font-semibold text-white hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-40"
             >

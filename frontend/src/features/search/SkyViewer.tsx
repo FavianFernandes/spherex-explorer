@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent, WheelEvent, MouseEvent } from 'react'
-import { ZoomIn, ZoomOut, RotateCcw, Crosshair } from 'lucide-react'
+import { ZoomIn, ZoomOut, RotateCcw, Crosshair, X } from 'lucide-react'
 import { resolveApiUrl } from '@/api/baseUrl'
 import type { components } from '@/api/schema'
+import { formatDecDms, formatRaHms, type SelectedObjectState } from './selectedObject'
+import { pixelToWorldTan, worldToPixelTan } from './tanWcs'
 
 type PixelPoint = components['schemas']['PixelPoint']
 
@@ -11,11 +13,29 @@ export type OverlayMarker = {
   x: number
   y: number
   kind: 'gaia' | 'wise'
+  label?: string
+  raDeg?: number
+  decDeg?: number
+  gMag?: number | null
+  bpRp?: number | null
+  parallaxMas?: number | null
+  pmraMasYr?: number | null
+  pmdecMasYr?: number | null
+  refEpoch?: number | null
+  w1Mag?: number | null
+  w2Mag?: number | null
+  w3Mag?: number | null
+  w4Mag?: number | null
 }
 
 type Props = {
   imageUrl: string
   targetPx?: PixelPoint
+  selectedPx?: PixelPoint | null
+  selectedObject?: SelectedObjectState | null
+  centerRa?: number
+  centerDec?: number
+  fovArcmin?: number
   title: string
   detector?: string
   dateObs?: string
@@ -33,6 +53,8 @@ type Props = {
     target_px?: PixelPoint
   } | null
   onIdentify?: (x: number, y: number, width: number, height: number) => void
+  onSelectOverlayMarker?: (marker: OverlayMarker, width: number, height: number) => void
+  onClearSelection?: () => void
 }
 
 type ViewTransform = {
@@ -48,30 +70,55 @@ type ImageDrawBox = {
   drawHeight: number
   imgWidth: number
   imgHeight: number
+  scale: number
+}
+
+type HoverReadout = {
+  canvasX: number
+  canvasY: number
+  canvasWidth: number
+  imgX: number
+  imgY: number
+  raDeg?: number
+  decDeg?: number
+  marker: OverlayMarker | null
+}
+
+function fmtOpt(val: number | null | undefined, digits = 2, unit = ''): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—'
+  return `${val.toFixed(digits)}${unit ? ` ${unit}` : ''}`
 }
 
 export default function SkyViewer({
   imageUrl,
   targetPx,
+  selectedPx,
+  selectedObject,
+  centerRa,
+  centerDec,
+  pixelScale = 6.15,
   title,
   detector,
   dateObs,
-  pixelScale = 6.15,
   orientation = { north: 'up', east: 'left' },
   overlayMarkers = [],
   identifiedObject,
   onIdentify,
+  onSelectOverlayMarker,
+  onClearSelection,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
   const view = useRef<ViewTransform>({ zoom: 1, x: 0, y: 0 })
   const imageBoxRef = useRef<ImageDrawBox | null>(null)
   const redraw = useRef<() => void>(() => {})
   const drag = useRef({ active: false, moved: false, x: 0, y: 0 })
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const [hoverCoords, setHoverCoords] = useState<{ x: number; y: number } | null>(null)
+  const [hoverInfo, setHoverInfo] = useState<HoverReadout | null>(null)
 
   const resolvedImageUrl = resolveApiUrl(imageUrl)
   const imageError = Boolean(resolvedImageUrl && failedUrl === resolvedImageUrl)
+  const activeSelPx = selectedPx ?? selectedObject?.pixelPx ?? identifiedObject?.target_px ?? null
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -118,27 +165,23 @@ export default function SkyViewer({
         drawHeight,
         imgWidth: image.width,
         imgHeight: image.height,
+        scale,
       }
 
-      // Draw background observation
       context.imageSmoothingEnabled = false
       context.drawImage(image, x, y, drawWidth, drawHeight)
 
-      // Draw Orientation Compass (North / East) in top-left corner
+      // Orientation Compass (North / East) in top-left corner
       context.save()
       context.strokeStyle = 'rgba(255, 255, 255, 0.4)'
       context.fillStyle = '#38bdf8'
       context.font = '10px monospace'
       context.lineWidth = 1.5
-
-      // North Arrow
       context.beginPath()
       context.moveTo(25, 40)
       context.lineTo(25, 18)
       context.stroke()
       context.fillText('N', 22, 14)
-
-      // East Arrow
       context.beginPath()
       context.moveTo(25, 40)
       context.lineTo(47, 40)
@@ -146,54 +189,70 @@ export default function SkyViewer({
       context.fillText('E', 50, 43)
       context.restore()
 
-      // Target reticle
+      // Original search target reticle (cyan)
       if (targetPx) {
         const tx = x + targetPx.x * scale
         const ty = y + targetPx.y * scale
         context.strokeStyle = '#22d3ee'
-        context.lineWidth = 1.5
+        context.lineWidth = 1.4
         context.beginPath()
-        context.moveTo(tx - 14, ty)
-        context.lineTo(tx + 14, ty)
-        context.moveTo(tx, ty - 14)
-        context.lineTo(tx, ty + 14)
-        context.arc(tx, ty, 8, 0, Math.PI * 2)
+        context.moveTo(tx - 12, ty)
+        context.lineTo(tx + 12, ty)
+        context.moveTo(tx, ty - 12)
+        context.lineTo(tx, ty + 12)
+        context.arc(tx, ty, 7, 0, Math.PI * 2)
         context.stroke()
       }
 
-      // Identified clicked source reticle
-      if (identifiedObject?.target_px) {
-        const ix = x + identifiedObject.target_px.x * scale
-        const iy = y + identifiedObject.target_px.y * scale
-        context.strokeStyle = '#34d399'
-        context.lineWidth = 1.8
-        context.beginPath()
-        context.arc(ix, iy, 10, 0, Math.PI * 2)
-        context.moveTo(ix - 15, iy)
-        context.lineTo(ix - 6, iy)
-        context.moveTo(ix + 6, iy)
-        context.lineTo(ix + 15, iy)
-        context.moveTo(ix, iy - 15)
-        context.lineTo(ix, iy - 6)
-        context.moveTo(ix, iy + 6)
-        context.lineTo(ix, iy + 15)
-        context.stroke()
-      }
-
-      // Catalog Overlays
+      // Catalogue Overlays (Gaia DR3 blue circles, AllWISE amber circles)
       for (const marker of overlayMarkers) {
         const mx = x + marker.x * scale
         const my = y + marker.y * scale
+        const isHovered = hoverInfo?.marker?.id === marker.id && hoverInfo?.marker?.kind === marker.kind
+        const isSelectedMarker =
+          selectedObject?.objectId === `GAIA-${marker.id}` ||
+          selectedObject?.objectId === marker.id
 
         context.beginPath()
-        context.arc(mx, my, 6, 0, Math.PI * 2)
+        context.arc(mx, my, isHovered || isSelectedMarker ? 8 : 6, 0, Math.PI * 2)
         context.fillStyle =
           marker.kind === 'gaia'
-            ? 'rgba(59,130,246,0.25)'
-            : 'rgba(245,158,11,0.25)'
+            ? isHovered ? 'rgba(59,130,246,0.45)' : 'rgba(59,130,246,0.22)'
+            : isHovered ? 'rgba(245,158,11,0.45)' : 'rgba(245,158,11,0.22)'
         context.strokeStyle = marker.kind === 'gaia' ? '#60a5fa' : '#fbbf24'
-        context.lineWidth = 1.5
+        context.lineWidth = isHovered || isSelectedMarker ? 2.2 : 1.4
         context.fill()
+        context.stroke()
+      }
+
+      // Selected object clear ring & open crosshair (emerald)
+      const projectedSelPx =
+        selectedPx ??
+        (selectedObject && centerRa !== undefined && centerDec !== undefined
+          ? worldToPixelTan(selectedObject.raDeg, selectedObject.decDeg, {
+              centerRaDeg: centerRa,
+              centerDecDeg: centerDec,
+              nx: image.width,
+              ny: image.height,
+              pixelScaleArcsec: pixelScale,
+            })
+          : null) ??
+        activeSelPx
+      if (projectedSelPx) {
+        const ix = x + projectedSelPx.x * scale
+        const iy = y + projectedSelPx.y * scale
+        context.strokeStyle = '#34d399'
+        context.lineWidth = 2.0
+        context.beginPath()
+        context.arc(ix, iy, 11, 0, Math.PI * 2)
+        context.moveTo(ix - 17, iy)
+        context.lineTo(ix - 7, iy)
+        context.moveTo(ix + 7, iy)
+        context.lineTo(ix + 17, iy)
+        context.moveTo(ix, iy - 17)
+        context.lineTo(ix, iy - 7)
+        context.moveTo(ix, iy + 7)
+        context.lineTo(ix, iy + 17)
         context.stroke()
       }
     }
@@ -237,7 +296,34 @@ export default function SkyViewer({
         image.onerror = null
       }
     }
-  }, [resolvedImageUrl, targetPx, overlayMarkers, identifiedObject])
+  }, [
+    resolvedImageUrl,
+    targetPx,
+    selectedPx,
+    selectedObject,
+    centerRa,
+    centerDec,
+    pixelScale,
+    overlayMarkers,
+    activeSelPx,
+    hoverInfo?.marker?.id,
+    hoverInfo?.marker?.kind,
+  ])
+
+  function findClosestMarker(canvasX: number, canvasY: number, box: ImageDrawBox): OverlayMarker | null {
+    let best: OverlayMarker | null = null
+    let bestDist = 10.0 // screen pixels hit radius
+    for (const marker of overlayMarkers) {
+      const mx = box.x + marker.x * box.scale
+      const my = box.y + marker.y * box.scale
+      const d = Math.hypot(canvasX - mx, canvasY - my)
+      if (d <= bestDist) {
+        bestDist = d
+        best = marker
+      }
+    }
+    return best
+  }
 
   function zoomBy(factor: number) {
     view.current.zoom = Math.max(0.5, Math.min(8, view.current.zoom * factor))
@@ -273,24 +359,54 @@ export default function SkyViewer({
 
   function handlePointerMove(event: PointerEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect()
-    setHoverCoords({
-      x: Math.round(event.clientX - rect.left),
-      y: Math.round(event.clientY - rect.top),
-    })
+    const canvasX = event.clientX - rect.left
+    const canvasY = event.clientY - rect.top
 
-    if (!drag.current.active) return
-    const dx = event.clientX - drag.current.x
-    const dy = event.clientY - drag.current.y
-    if (Math.abs(dx) + Math.abs(dy) > 2) drag.current.moved = true
-    view.current.x += dx
-    view.current.y += dy
-    drag.current.x = event.clientX
-    drag.current.y = event.clientY
-    redraw.current()
+    if (drag.current.active) {
+      const dx = event.clientX - drag.current.x
+      const dy = event.clientY - drag.current.y
+      if (Math.abs(dx) + Math.abs(dy) > 2) drag.current.moved = true
+      view.current.x += dx
+      view.current.y += dy
+      drag.current.x = event.clientX
+      drag.current.y = event.clientY
+      redraw.current()
+    }
+
+    const box = imageBoxRef.current
+    if (
+      box &&
+      box.drawWidth > 0 &&
+      box.drawHeight > 0 &&
+      canvasX >= box.x &&
+      canvasX <= box.x + box.drawWidth &&
+      canvasY >= box.y &&
+      canvasY <= box.y + box.drawHeight
+    ) {
+      const imgX = ((canvasX - box.x) / box.drawWidth) * box.imgWidth
+      const imgY = ((canvasY - box.y) / box.drawHeight) * box.imgHeight
+      const marker = findClosestMarker(canvasX, canvasY, box)
+      let raDeg: number | undefined
+      let decDeg: number | undefined
+      if (centerRa !== undefined && centerDec !== undefined) {
+        const sky = pixelToWorldTan(imgX, imgY, {
+          centerRaDeg: centerRa,
+          centerDecDeg: centerDec,
+          nx: box.imgWidth,
+          ny: box.imgHeight,
+          pixelScaleArcsec: pixelScale,
+        })
+        raDeg = sky.raDeg
+        decDeg = sky.decDeg
+      }
+      setHoverInfo({ canvasX, canvasY, canvasWidth: rect.width, imgX, imgY, raDeg, decDeg, marker })
+    } else {
+      setHoverInfo(null)
+    }
   }
 
   function handleClick(event: MouseEvent<HTMLCanvasElement>) {
-    if (drag.current.moved || !resolvedImageUrl || imageError || !onIdentify) return
+    if (drag.current.moved || !resolvedImageUrl || imageError) return
     const rect = event.currentTarget.getBoundingClientRect()
     const canvasX = event.clientX - rect.left
     const canvasY = event.clientY - rect.top
@@ -306,13 +422,25 @@ export default function SkyViewer({
       return
     }
 
+    const marker = findClosestMarker(canvasX, canvasY, box)
+    if (marker && onSelectOverlayMarker) {
+      onSelectOverlayMarker(marker, box.imgWidth, box.imgHeight)
+      return
+    }
+
+    if (!onIdentify) return
     const imgX = ((canvasX - box.x) / box.drawWidth) * box.imgWidth
     const imgY = ((canvasY - box.y) / box.drawHeight) * box.imgHeight
     onIdentify(imgX, imgY, box.imgWidth, box.imgHeight)
   }
 
+  const hoveredMarker = hoverInfo?.marker ?? null
+  const selBannerName = selectedObject?.displayName ?? identifiedObject?.object_id
+  const selBannerRa = selectedObject?.raDeg ?? identifiedObject?.ra_deg
+  const selBannerDec = selectedObject?.decDeg ?? identifiedObject?.dec_deg
+
   return (
-    <div className="overflow-hidden rounded-2xl border border-observatory-border bg-[#050a16] shadow-xl">
+    <div ref={containerRef} className="overflow-hidden rounded-2xl border border-observatory-border bg-[#050a16] shadow-xl">
       {/* Top Header Bar */}
       <div className="flex flex-wrap items-center justify-between border-b border-observatory-border/80 bg-observatory-surface/80 px-4 py-3 gap-2">
         <div className="flex items-center gap-3">
@@ -332,6 +460,7 @@ export default function SkyViewer({
         {/* Viewer Controls */}
         <div className="flex items-center gap-1.5">
           <button
+            type="button"
             onClick={() => zoomBy(1.25)}
             title="Zoom In"
             className="flex h-7 w-7 items-center justify-center rounded border border-observatory-border bg-slate-800/50 text-slate-300 hover:border-cyan-500/50 hover:text-white transition"
@@ -339,6 +468,7 @@ export default function SkyViewer({
             <ZoomIn size={14} />
           </button>
           <button
+            type="button"
             onClick={() => zoomBy(1 / 1.25)}
             title="Zoom Out"
             className="flex h-7 w-7 items-center justify-center rounded border border-observatory-border bg-slate-800/50 text-slate-300 hover:border-cyan-500/50 hover:text-white transition"
@@ -346,6 +476,7 @@ export default function SkyViewer({
             <ZoomOut size={14} />
           </button>
           <button
+            type="button"
             onClick={() => {
               view.current = { zoom: 1, x: 0, y: 0 }
               redraw.current()
@@ -358,56 +489,121 @@ export default function SkyViewer({
         </div>
       </div>
 
-      {/* Canvas */}
-      {resolvedImageUrl && !imageError ? (
-        <canvas
-          ref={canvasRef}
-          role="img"
-          aria-label={`Observation preview: ${title}. Drag to pan, scroll to zoom, click to identify.`}
-          onWheel={handleWheel}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerLeave={() => setHoverCoords(null)}
-          onPointerUp={() => { drag.current.active = false }}
-          onPointerCancel={() => { drag.current.active = false }}
-          onClick={handleClick}
-          className="h-[460px] w-full touch-none cursor-crosshair"
-        />
-      ) : (
-        <div className="flex h-[460px] items-center justify-center p-8 text-center">
-          <p className="text-sm text-observatory-muted">
-            {imageError ? 'Observation FITS preview could not be loaded' : 'No preview observation selected'}
-          </p>
-        </div>
-      )}
-
-      {/* Selected Object WCS HUD banner if identified */}
-      {identifiedObject && (
-        <div className="flex flex-wrap items-center justify-between border-t border-cyan-500/30 bg-cyan-950/30 px-4 py-2 text-xs">
-          <div className="flex items-center gap-2 text-cyan-300 font-mono">
-            <Crosshair size={14} />
-            <span className="font-semibold">{identifiedObject.object_id}</span>
-            <span>RA {identifiedObject.ra_deg.toFixed(6)}° ({identifiedObject.ra_hms})</span>
-            <span>Dec {identifiedObject.dec_deg.toFixed(6)}° ({identifiedObject.dec_dms})</span>
+      {/* Canvas + Interactive Hover Tooltip */}
+      <div className="relative">
+        {resolvedImageUrl && !imageError ? (
+          <canvas
+            ref={canvasRef}
+            role="img"
+            aria-label={`Observation preview: ${title}. Drag to pan, scroll to zoom, hover for WCS coordinates or click to select an object.`}
+            onWheel={handleWheel}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerLeave={() => setHoverInfo(null)}
+            onPointerUp={() => { drag.current.active = false }}
+            onPointerCancel={() => { drag.current.active = false }}
+            onClick={handleClick}
+            className="h-[460px] w-full touch-none cursor-crosshair block"
+          />
+        ) : (
+          <div className="flex h-[460px] items-center justify-center p-8 text-center">
+            <p className="text-sm text-observatory-muted">
+              {imageError ? 'Observation FITS preview could not be loaded' : 'No preview observation selected'}
+            </p>
           </div>
-          <div className="flex items-center gap-3 text-slate-400 font-mono">
-            <span>SNR: {identifiedObject.snr?.toFixed(2)}</span>
-            <span>Flux: {identifiedObject.flux_mjy_sr?.toFixed(4)} MJy/sr</span>
+        )}
+
+        {/* Interactive Catalogue Marker Tooltip (only for hovered Gaia DR3 / AllWISE source) */}
+        {hoverInfo && hoveredMarker && (
+          <div
+            className="pointer-events-none absolute z-20 max-w-[270px] rounded-lg border border-cyan-500/50 bg-[#050914]/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur"
+            style={{
+              left: `${Math.max(8, Math.min(hoverInfo.canvasX + 14, hoverInfo.canvasWidth - 280))}px`,
+              top: `${Math.max(10, hoverInfo.canvasY - 16)}px`,
+            }}
+          >
+            <p className={`font-mono font-bold ${hoveredMarker.kind === 'gaia' ? 'text-blue-300' : 'text-amber-300'}`}>
+              {hoveredMarker.kind === 'gaia' ? `Gaia DR3 ${hoveredMarker.id}` : `AllWISE ${hoveredMarker.id}`}
+            </p>
+            {hoveredMarker.label && (
+              <p className="text-white font-semibold">{hoveredMarker.label}</p>
+            )}
+            <p className="mt-0.5 font-mono text-[10px] text-slate-300">
+              RA {hoveredMarker.raDeg !== undefined ? hoveredMarker.raDeg.toFixed(6) : '—'}° · Dec{' '}
+              {hoveredMarker.decDeg !== undefined ? hoveredMarker.decDeg.toFixed(6) : '—'}°
+            </p>
+            {hoveredMarker.kind === 'gaia' ? (
+              <div className="mt-1 space-y-0.5 font-mono text-[10px] text-slate-300 border-t border-slate-800 pt-1">
+                <p>
+                  G: <span className="text-white">{fmtOpt(hoveredMarker.gMag, 2)} mag</span> · Plx:{' '}
+                  <span className="text-white">{fmtOpt(hoveredMarker.parallaxMas, 2, 'mas')}</span>
+                </p>
+                <p>
+                  PM: ({fmtOpt(hoveredMarker.pmraMasYr, 2)}, {fmtOpt(hoveredMarker.pmdecMasYr, 2)}) mas/yr
+                </p>
+              </div>
+            ) : (
+              <div className="mt-1 font-mono text-[10px] text-slate-300 border-t border-slate-800 pt-1">
+                <p>W1: {fmtOpt(hoveredMarker.w1Mag, 2)} · W2: {fmtOpt(hoveredMarker.w2Mag, 2)}</p>
+                <p>W3: {fmtOpt(hoveredMarker.w3Mag, 2)} · W4: {fmtOpt(hoveredMarker.w4Mag, 2)}</p>
+              </div>
+            )}
+            <p className="mt-1 text-[10px] text-emerald-300">Click marker to select &amp; inspect</p>
+          </div>
+        )}
+      </div>
+
+      {/* Selected Object HUD Banner */}
+      {selBannerName && selBannerRa !== undefined && selBannerDec !== undefined && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/30 bg-emerald-950/25 px-4 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-emerald-300 font-mono">
+            <Crosshair size={14} />
+            <span className="font-semibold text-white">{selBannerName}</span>
+            <span>RA {selBannerRa.toFixed(6)}° ({selectedObject?.raHms ?? formatRaHms(selBannerRa)})</span>
+            <span>Dec {selBannerDec.toFixed(6)}° ({selectedObject?.decDms ?? formatDecDms(selBannerDec)})</span>
+          </div>
+          <div className="flex items-center gap-3 font-mono text-slate-300">
+            {selectedObject?.fluxUjy !== undefined && (
+              <span>{selectedObject.fluxUjy.toFixed(1)} µJy</span>
+            )}
+            {selectedObject?.snr !== undefined && (
+              <span>SNR {selectedObject.snr.toFixed(1)}</span>
+            )}
+            {onClearSelection && (
+              <button
+                type="button"
+                onClick={onClearSelection}
+                className="flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-200 hover:border-red-400 hover:text-red-300 transition"
+              >
+                <X size={11} /> Clear
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* Footer Info Bar */}
-      <div className="flex flex-wrap items-center justify-between border-t border-observatory-border/70 bg-[#060c1c] px-4 py-2 text-[11px] text-observatory-muted">
+      <div className="flex flex-wrap items-center justify-between border-t border-observatory-border/70 bg-[#060c1c] px-4 py-2 text-[11px] text-observatory-muted gap-2">
         <div className="flex flex-wrap items-center gap-4">
-          <span className="flex items-center gap-1.5"><span className="text-cyan-400 font-bold">⊕</span> Target</span>
+          <span className="flex items-center gap-1.5"><span className="text-cyan-400 font-bold">⊕</span> Search Target</span>
+          <span className="flex items-center gap-1.5"><span className="text-emerald-400 font-bold">◎</span> Selected Source</span>
           <span className="flex items-center gap-1.5"><span className="text-blue-400">○</span> Gaia DR3 ({overlayMarkers.filter(m => m.kind === 'gaia').length})</span>
           <span className="flex items-center gap-1.5"><span className="text-amber-400">○</span> WISE ({overlayMarkers.filter(m => m.kind === 'wise').length})</span>
           <span>Scale: ~{pixelScale}"/px</span>
           <span>Orientation: N={orientation.north}, E={orientation.east}</span>
         </div>
-        <div className="font-mono text-[10px]">
-          {hoverCoords ? `X: ${hoverCoords.x} Y: ${hoverCoords.y} px` : 'Click object for WCS astrometry'}
+        <div className="font-mono text-[10px] text-slate-300">
+          {hoverInfo ? (
+            hoverInfo.raDeg !== undefined && hoverInfo.decDeg !== undefined ? (
+              <span>
+                RA {hoverInfo.raDeg.toFixed(5)}° Dec {hoverInfo.decDeg.toFixed(5)}° · px ({hoverInfo.imgX.toFixed(1)}, {hoverInfo.imgY.toFixed(1)})
+              </span>
+            ) : (
+              <span>px ({hoverInfo.imgX.toFixed(1)}, {hoverInfo.imgY.toFixed(1)})</span>
+            )
+          ) : (
+            'Hover for WCS RA/Dec · Click any source to select'
+          )}
         </div>
       </div>
     </div>

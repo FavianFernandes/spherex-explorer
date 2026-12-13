@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Compass,
   Sliders,
   Sparkles,
   Calendar,
-  CheckCircle2,
 } from 'lucide-react'
+import type { components } from '@/api/schema'
 import { useSearchObservations } from '@/api/hooks/useSearchObservations'
 import { useIdentifyObject } from '@/api/hooks/useIdentifyObject'
 import { useCatalogOverlays } from '@/api/hooks/useCatalogOverlays'
 import SkyViewer, { type OverlayMarker } from './SkyViewer'
+import SelectedObjectPanel from './SelectedObjectPanel'
+import {
+  type SelectedObjectState,
+  selectedFromIdentifyResponse,
+  selectedFromDifferenceCandidate,
+  formatRaHms,
+  formatDecDms,
+} from './selectedObject'
 import DifferenceAnalysis from './DifferenceAnalysis'
 import TrackingIsolation from './TrackingIsolation'
 import ImageStacking from './ImageStacking'
@@ -18,6 +26,8 @@ import SPHERExSpectralGraph from './SPHERExSpectralGraph'
 import SPHERExTimeLapseViewer from './SPHERExTimeLapseViewer'
 import ShareControls from './ShareControls'
 import { parseDeclination, parseRightAscension } from './parseCoordinates'
+
+type DifferenceCandidate = components['schemas']['DifferenceCandidate']
 
 const PRESET_TARGETS = [
   { id: 'barnards-star', name: "Barnard's Star", ra: '269.452075', dec: '4.693364', fov: '15' },
@@ -134,6 +144,21 @@ export default function ExploreWorkspace() {
       : undefined
 
   const [identifyError, setIdentifyError] = useState('')
+  const selectionSeqRef = useRef(0)
+  const regionKey = `${effectiveRa}|${effectiveDec}|${parsedFov}`
+  const [selectedObjState, setSelectedObjState] = useState<{
+    key: string
+    obj: SelectedObjectState | null
+  }>({ key: regionKey, obj: null })
+  const selectedObject = selectedObjState.key === regionKey ? selectedObjState.obj : null
+
+  const setSelectedObject = useCallback(
+    (obj: SelectedObjectState | null) => {
+      setSelectedObjState({ key: regionKey, obj })
+    },
+    [regionKey],
+  )
+
   const [layerState, setLayerState] = useState<{
     tabKey: string
     gaia: boolean
@@ -236,17 +261,28 @@ export default function ExploreWorkspace() {
     triggerOverlays,
   ])
 
-  // Auto-load Gaia/WISE overlays when user switches to Overlays view
+  // Auto-load Gaia/WISE overlays when Overlays view is open or Gaia/WISE layer toggled on
   useEffect(() => {
     if (
-      activeTab === 'overlays' &&
+      (activeTab === 'overlays' || activeAnalysisTab === 'overlays' || gaiaVisible || wiseVisible) &&
       selectedCutoutUrl &&
       !currentOverlays &&
-      !overlays.isPending
+      !overlays.isPending &&
+      !overlays.isError
     ) {
       loadOverlays()
     }
-  }, [activeTab, selectedCutoutUrl, currentOverlays, overlays.isPending, loadOverlays])
+  }, [
+    activeTab,
+    activeAnalysisTab,
+    gaiaVisible,
+    wiseVisible,
+    selectedCutoutUrl,
+    currentOverlays,
+    overlays.isPending,
+    overlays.isError,
+    loadOverlays,
+  ])
 
   // URL synchronization
   useEffect(() => {
@@ -263,7 +299,8 @@ export default function ExploreWorkspace() {
     if (layers.length) next.set('layers', layers.join(','))
     else next.delete('layers')
 
-    if (currentIdentify?.object_id) next.set('obj', currentIdentify.object_id)
+    const activeObjId = selectedObject?.objectId ?? currentIdentify?.object_id
+    if (activeObjId) next.set('obj', activeObjId)
     else next.delete('obj')
 
     if (next.toString() !== params.toString()) {
@@ -274,12 +311,13 @@ export default function ExploreWorkspace() {
     compareFrameId,
     gaiaVisible,
     wiseVisible,
+    selectedObject?.objectId,
     currentIdentify?.object_id,
     params,
     setParams,
   ])
 
-  // Overlay markers calculation
+  // Overlay markers calculation with full catalog attributes for hover tooltips & selection
   const overlayMarkers = useMemo<OverlayMarker[]>(() => {
     if (!selectedFrameId || !currentOverlays) return []
 
@@ -292,6 +330,15 @@ export default function ExploreWorkspace() {
                 x: point.x,
                 y: point.y,
                 kind: 'gaia' as const,
+                label: `Gaia DR3 ${source.source_id}`,
+                raDeg: source.ra_at_epoch_deg,
+                decDeg: source.dec_at_epoch_deg,
+                gMag: source.g_mag ?? null,
+                bpRp: source.bp_rp ?? null,
+                parallaxMas: source.parallax_mas ?? null,
+                pmraMasYr: source.pmra_mas_yr ?? null,
+                pmdecMasYr: source.pmdec_mas_yr ?? null,
+                refEpoch: source.ref_epoch ?? null,
               }]
             : []
         })
@@ -306,6 +353,13 @@ export default function ExploreWorkspace() {
                 x: point.x,
                 y: point.y,
                 kind: 'wise' as const,
+                label: `AllWISE ${source.designation}`,
+                raDeg: source.ra_deg,
+                decDeg: source.dec_deg,
+                w1Mag: source.w1_mag ?? null,
+                w2Mag: source.w2_mag ?? null,
+                w3Mag: source.w3_mag ?? null,
+                w4Mag: source.w4_mag ?? null,
               }]
             : []
         })
@@ -318,7 +372,9 @@ export default function ExploreWorkspace() {
     e.preventDefault()
     if (!raResult.ok || !decResult.ok) return
 
+    selectionSeqRef.current += 1
     identify.reset()
+    setSelectedObject(null)
     setIdentifyError('')
     const newParams = new URLSearchParams(params)
     newParams.set('ra', raResult.value.toFixed(6))
@@ -331,7 +387,9 @@ export default function ExploreWorkspace() {
   }
 
   const handleQuickTarget = (target: typeof PRESET_TARGETS[0]) => {
+    selectionSeqRef.current += 1
     identify.reset()
+    setSelectedObject(null)
     setIdentifyError('')
     const newParams = new URLSearchParams(params)
     newParams.set('ra', target.ra)
@@ -343,29 +401,162 @@ export default function ExploreWorkspace() {
     setParams(newParams)
   }
 
+  const clearSelection = useCallback(() => {
+    selectionSeqRef.current += 1
+    identify.reset()
+    setIdentifyError('')
+    setSelectedObject(null)
+  }, [identify, setSelectedObject])
+
   function identifyAt(x: number, y: number, width: number, height: number) {
     if (!selectedFrame?.cutout_fits_url) {
       setIdentifyError('This observation does not provide a cutout FITS URL.')
       return
     }
 
+    const seq = ++selectionSeqRef.current
     setIdentifyError('')
-    identify.mutate({
-      cutout_fits_url: selectedFrame.cutout_fits_url,
-      click_x: x,
-      click_y: y,
-      rendered_width: width,
-      rendered_height: height,
-      center_ra: effectiveRa,
-      center_dec: effectiveDec,
-      fov_arcmin: parsedFov,
-    })
+    identify
+      .mutateAsync({
+        cutout_fits_url: selectedFrame.cutout_fits_url,
+        click_x: x,
+        click_y: y,
+        rendered_width: width,
+        rendered_height: height,
+        center_ra: effectiveRa,
+        center_dec: effectiveDec,
+        fov_arcmin: parsedFov,
+        refine_centroid: true,
+      })
+      .then((res) => {
+        if (seq !== selectionSeqRef.current) return
+        setSelectedObject(selectedFromIdentifyResponse(res, { obsId: selectedFrame.obs_id }))
+      })
+      .catch((err) => {
+        if (seq !== selectionSeqRef.current) return
+        setIdentifyError(err instanceof Error ? err.message : 'Object identification failed.')
+      })
   }
+
+  function handleSelectOverlayMarker(marker: OverlayMarker, width: number, height: number) {
+    const seq = ++selectionSeqRef.current
+    setIdentifyError('')
+
+    const mRa = marker.raDeg ?? effectiveRa
+    const mDec = marker.decDeg ?? effectiveDec
+    const optimistic: SelectedObjectState = {
+      objectId: marker.kind === 'gaia' ? `GAIA-${marker.id}` : marker.id,
+      displayName: marker.kind === 'gaia' ? `Gaia DR3 ${marker.id}` : `AllWISE ${marker.id}`,
+      catalogueSource: marker.kind === 'gaia' ? 'gaia_dr3' : 'allwise',
+      raDeg: mRa,
+      decDeg: mDec,
+      raHms: formatRaHms(mRa),
+      decDms: formatDecDms(mDec),
+      obsId: selectedFrame?.obs_id,
+      obsDate: selectedFrame?.date_iso,
+      detector: selectedFrame?.detector,
+      wavelengthUm: selectedFrame
+        ? Number(((selectedFrame.em_min_um + selectedFrame.em_max_um) / 2).toFixed(4))
+        : undefined,
+      pixelPx: { x: marker.x, y: marker.y },
+      gMag: marker.gMag ?? null,
+      bpRp: marker.bpRp ?? null,
+      parallaxMas: marker.parallaxMas ?? null,
+      pmraMasYr: marker.pmraMasYr ?? null,
+      pmdecMasYr: marker.pmdecMasYr ?? null,
+      refEpoch: marker.refEpoch ?? null,
+      w1Mag: marker.w1Mag ?? null,
+      w2Mag: marker.w2Mag ?? null,
+      w3Mag: marker.w3Mag ?? null,
+      w4Mag: marker.w4Mag ?? null,
+      catalogStatus: 'matched',
+    }
+    setSelectedObject(optimistic)
+
+    if (!selectedFrame?.cutout_fits_url || marker.raDeg === undefined || marker.decDeg === undefined) {
+      return
+    }
+
+    identify
+      .mutateAsync({
+        cutout_fits_url: selectedFrame.cutout_fits_url,
+        click_x: marker.x,
+        click_y: marker.y,
+        rendered_width: width,
+        rendered_height: height,
+        center_ra: effectiveRa,
+        center_dec: effectiveDec,
+        fov_arcmin: parsedFov,
+        target_ra_deg: marker.raDeg,
+        target_dec_deg: marker.decDeg,
+        refine_centroid: false,
+      })
+      .then((res) => {
+        if (seq !== selectionSeqRef.current) return
+        const resolved = selectedFromIdentifyResponse(
+          res,
+          { obsId: selectedFrame.obs_id },
+          {
+            catalogueSource: resolvedPreferSource(res, marker),
+            displayName: undefined,
+          },
+        )
+        setSelectedObject({
+          ...optimistic,
+          ...resolved,
+          pmraMasYr: resolved.pmraMasYr ?? optimistic.pmraMasYr,
+          pmdecMasYr: resolved.pmdecMasYr ?? optimistic.pmdecMasYr,
+          parallaxMas: resolved.parallaxMas ?? optimistic.parallaxMas,
+          refEpoch: resolved.refEpoch ?? optimistic.refEpoch,
+          gMag: resolved.gMag ?? optimistic.gMag,
+          bpRp: resolved.bpRp ?? optimistic.bpRp,
+          w1Mag: resolved.w1Mag ?? optimistic.w1Mag,
+          w2Mag: resolved.w2Mag ?? optimistic.w2Mag,
+          w3Mag: resolved.w3Mag ?? optimistic.w3Mag,
+          w4Mag: resolved.w4Mag ?? optimistic.w4Mag,
+        })
+      })
+      .catch(() => {
+        // Optimistic overlay selection remains active even if photometry enrichment fails
+      })
+  }
+
+  function resolvedPreferSource(
+    res: { simbad_crossmatch?: { matched?: boolean; main_id?: string | null } | null },
+    marker: OverlayMarker,
+  ): SelectedObjectState['catalogueSource'] {
+    if (res.simbad_crossmatch?.matched && res.simbad_crossmatch.main_id) return 'simbad'
+    return marker.kind === 'gaia' ? 'gaia_dr3' : 'allwise'
+  }
+
+  const handleSelectDiffCandidate = useCallback(
+    (
+      cand: DifferenceCandidate,
+      meta: { detector?: string; dateIso?: string; wavelengthUm?: number },
+    ) => {
+      selectionSeqRef.current += 1
+      identify.reset()
+      setIdentifyError('')
+      setSelectedObject(selectedFromDifferenceCandidate(cand, meta))
+    },
+    [identify, setSelectedObject],
+  )
+
+  const handleViewSpectrum = useCallback(() => {
+    const next = new URLSearchParams(params)
+    next.set('tab', 'analysis')
+    setParams(next)
+  }, [params, setParams])
 
   // Identify matching preset target name if any
   const currentTargetName = PRESET_TARGETS.find(
     (t) => Math.abs(Number(t.ra) - effectiveRa) < 0.01 && Math.abs(Number(t.dec) - effectiveDec) < 0.01
   )?.name
+
+  const activeRa = selectedObject?.raDeg ?? effectiveRa
+  const activeDec = selectedObject?.decDeg ?? effectiveDec
+  const activeTargetName = selectedObject?.displayName ?? currentTargetName
+  const isDefaultTarget = !selectedObject
 
   return (
     <div className="space-y-6">
@@ -600,9 +791,14 @@ export default function ExploreWorkspace() {
           {activeTab === 'analysis' ? (
             <div className="space-y-6">
               <SPHERExSpectralGraph
-                ra={effectiveRa}
-                dec={effectiveDec}
-                targetName={currentTargetName}
+                ra={activeRa}
+                dec={activeDec}
+                objectId={selectedObject?.objectId}
+                targetName={activeTargetName}
+                isDefaultTarget={isDefaultTarget}
+                pmraMasYr={selectedObject?.pmraMasYr}
+                pmdecMasYr={selectedObject?.pmdecMasYr}
+                refEpoch={selectedObject?.refEpoch}
               />
               <div className="rounded-2xl border border-observatory-border/80 bg-observatory-surface/60 p-4 space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-observatory-muted">
@@ -612,12 +808,19 @@ export default function ExploreWorkspace() {
                   <SkyViewer
                     imageUrl={selectedFrame.preview_png_url}
                     targetPx={selectedFrame.target_px}
+                    selectedObject={selectedObject}
+                    centerRa={effectiveRa}
+                    centerDec={effectiveDec}
+                    fovArcmin={parsedFov}
+                    pixelScale={selectedFrame.pixel_scale_arcsec}
                     title={selectedFrame.obs_id}
                     detector={selectedFrame.detector}
                     dateObs={selectedFrame.date_iso}
                     overlayMarkers={overlayMarkers}
                     identifiedObject={currentIdentify}
                     onIdentify={identifyAt}
+                    onSelectOverlayMarker={handleSelectOverlayMarker}
+                    onClearSelection={clearSelection}
                   />
                 )}
               </div>
@@ -628,7 +831,8 @@ export default function ExploreWorkspace() {
                 ra={effectiveRa}
                 dec={effectiveDec}
                 fovArcmin={parsedFov}
-                targetName={currentTargetName}
+                targetName={activeTargetName}
+                selectedObject={selectedObject}
               />
               <div className="rounded-2xl border border-observatory-border/80 bg-observatory-surface/60 p-4 space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-observatory-muted">
@@ -638,12 +842,19 @@ export default function ExploreWorkspace() {
                   <SkyViewer
                     imageUrl={selectedFrame.preview_png_url}
                     targetPx={selectedFrame.target_px}
+                    selectedObject={selectedObject}
+                    centerRa={effectiveRa}
+                    centerDec={effectiveDec}
+                    fovArcmin={parsedFov}
+                    pixelScale={selectedFrame.pixel_scale_arcsec}
                     title={selectedFrame.obs_id}
                     detector={selectedFrame.detector}
                     dateObs={selectedFrame.date_iso}
                     overlayMarkers={overlayMarkers}
                     identifiedObject={currentIdentify}
                     onIdentify={identifyAt}
+                    onSelectOverlayMarker={handleSelectOverlayMarker}
+                    onClearSelection={clearSelection}
                   />
                 )}
               </div>
@@ -655,12 +866,19 @@ export default function ExploreWorkspace() {
                 <SkyViewer
                   imageUrl={selectedFrame.preview_png_url}
                   targetPx={selectedFrame.target_px}
+                  selectedObject={selectedObject}
+                  centerRa={effectiveRa}
+                  centerDec={effectiveDec}
+                  fovArcmin={parsedFov}
+                  pixelScale={selectedFrame.pixel_scale_arcsec}
                   title={selectedFrame.obs_id}
                   detector={selectedFrame.detector}
                   dateObs={selectedFrame.date_iso}
                   overlayMarkers={overlayMarkers}
                   identifiedObject={currentIdentify}
                   onIdentify={identifyAt}
+                  onSelectOverlayMarker={handleSelectOverlayMarker}
+                  onClearSelection={clearSelection}
                 />
               ) : isPending ? (
                 <div className="flex h-[460px] flex-col items-center justify-center rounded-2xl border border-observatory-border bg-[#050a16] text-observatory-cyan space-y-3">
@@ -702,7 +920,6 @@ export default function ExploreWorkspace() {
                       <button
                         key={frame.obs_id}
                         onClick={() => {
-                          identify.reset()
                           setIdentifyError('')
                           setSelectedId(frame.obs_id)
                         }}
@@ -741,59 +958,31 @@ export default function ExploreWorkspace() {
                 </div>
               )}
 
-              {/* Sub-Pixel Centroiding Astrometry HUD (When Clicked) */}
-              {currentIdentify && (
-                <section className="rounded-2xl border border-cyan-500/30 bg-cyan-950/20 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 size={15} className="text-cyan-400" />
-                      <h3 className="font-heading text-sm font-bold text-white">
-                        Sub-Pixel Centroided Astrometry: {currentIdentify.object_id}
-                      </h3>
-                    </div>
-                    <span className="font-mono text-xs text-cyan-300">
-                      SNR: {currentIdentify.snr?.toFixed(2)}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono">
-                    <div className="rounded-lg border border-observatory-border/60 bg-[#07101e] p-2.5">
-                      <p className="text-[10px] text-observatory-muted uppercase">RA (J2000)</p>
-                      <p className="text-cyan-300 font-semibold">{currentIdentify.ra_deg.toFixed(6)}°</p>
-                      <p className="text-[10px] text-slate-400">{currentIdentify.ra_hms}</p>
-                    </div>
-                    <div className="rounded-lg border border-observatory-border/60 bg-[#07101e] p-2.5">
-                      <p className="text-[10px] text-observatory-muted uppercase">Dec (J2000)</p>
-                      <p className="text-cyan-300 font-semibold">{currentIdentify.dec_deg.toFixed(6)}°</p>
-                      <p className="text-[10px] text-slate-400">{currentIdentify.dec_dms}</p>
-                    </div>
-                    <div className="rounded-lg border border-observatory-border/60 bg-[#07101e] p-2.5">
-                      <p className="text-[10px] text-observatory-muted uppercase">Calibrated Flux</p>
-                      <p className="text-white font-semibold">{currentIdentify.flux_mjy_sr?.toFixed(4)} MJy/sr</p>
-                      <p className="text-[10px] text-slate-400">± {currentIdentify.flux_err_mjy_sr?.toFixed(4)}</p>
-                    </div>
-                    <div className="rounded-lg border border-observatory-border/60 bg-[#07101e] p-2.5">
-                      <p className="text-[10px] text-observatory-muted uppercase">Bandpass / LVF</p>
-                      <p className="text-white font-semibold">{currentIdentify.wavelength_um?.toFixed(4)} µm</p>
-                      <p className="text-[10px] text-slate-400">Quality: {currentIdentify.quality_flag}</p>
-                    </div>
-                  </div>
-                </section>
+              {identify.isPending && (
+                <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/20 px-3 py-2 text-xs text-cyan-200">
+                  Querying FITS WCS astrometry, flux photometry, and Gaia DR3 / AllWISE / SIMBAD cross-matches...
+                </div>
               )}
 
               {/* Full-Width Large Analysis Section for Spectral Graphs / Time-Lapse */}
               <div className="space-y-6 pt-2">
                 <SPHERExSpectralGraph
-                  ra={effectiveRa}
-                  dec={effectiveDec}
-                  targetName={currentTargetName}
+                  ra={activeRa}
+                  dec={activeDec}
+                  objectId={selectedObject?.objectId}
+                  targetName={activeTargetName}
+                  isDefaultTarget={isDefaultTarget}
+                  pmraMasYr={selectedObject?.pmraMasYr}
+                  pmdecMasYr={selectedObject?.pmdecMasYr}
+                  refEpoch={selectedObject?.refEpoch}
                 />
 
                 <SPHERExTimeLapseViewer
                   ra={effectiveRa}
                   dec={effectiveDec}
                   fovArcmin={parsedFov}
-                  targetName={currentTargetName}
+                  targetName={activeTargetName}
+                  selectedObject={selectedObject}
                 />
               </div>
             </>
@@ -801,9 +990,17 @@ export default function ExploreWorkspace() {
         </div>
 
         {/* ========================================================================= */}
-        {/* RIGHT COLUMN: Analysis, Overlays, Difference & Stacking Tabs */}
+        {/* RIGHT COLUMN: Selected Object, Analysis, Overlays, Difference & Stacking  */}
         {/* ========================================================================= */}
         <aside className="space-y-5">
+          <SelectedObjectPanel
+            selectedObject={selectedObject}
+            searchRa={effectiveRa}
+            searchDec={effectiveDec}
+            onViewSpectrum={handleViewSpectrum}
+            onClearSelection={clearSelection}
+          />
+
           {/* Analysis View Tabs */}
           <div className="rounded-2xl border border-observatory-border bg-observatory-surface/90 p-4 shadow-lg space-y-4">
             <div className="flex flex-wrap items-center gap-1.5 border-b border-observatory-border/70 pb-3">
@@ -838,6 +1035,12 @@ export default function ExploreWorkspace() {
                 fovArcmin={parsedFov}
                 firstFrame={selectedFrame}
                 secondFrame={compareFrame}
+                selectedCandidateId={
+                  selectedObject?.catalogueSource === 'difference_candidate'
+                    ? selectedObject.objectId
+                    : null
+                }
+                onSelectCandidate={handleSelectDiffCandidate}
               />
             )}
 
@@ -926,6 +1129,7 @@ export default function ExploreWorkspace() {
                 firstFrame={selectedFrame}
                 secondFrame={compareFrame}
                 source={currentIdentify}
+                selectedObject={selectedObject}
               />
             )}
           </div>

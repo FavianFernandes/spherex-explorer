@@ -454,6 +454,11 @@ export interface components {
              * @default 15
              */
             fov_arcmin: number;
+            /**
+             * Threshold Sigma
+             * @default 5
+             */
+            threshold_sigma: number;
         };
         /** DifferenceResponse */
         DifferenceResponse: {
@@ -463,10 +468,18 @@ export interface components {
             difference_png_url: string;
             /** Significance Png Url */
             significance_png_url: string;
+            /** Early Png Url */
+            early_png_url?: string | null;
+            /** Late Png Url */
+            late_png_url?: string | null;
             /** Early Date */
             early_date: string;
             /** Late Date */
             late_date: string;
+            /** Early Detector */
+            early_detector?: string | null;
+            /** Late Detector */
+            late_detector?: string | null;
             /** Early Wavelength Um */
             early_wavelength_um: number;
             /** Late Wavelength Um */
@@ -477,6 +490,16 @@ export interface components {
             wavelength_compatible: boolean;
             /** Scientific Warning */
             scientific_warning?: string | null;
+            /** Noise Rms Mjy Sr */
+            noise_rms_mjy_sr?: number | null;
+            /** Detection Threshold Sigma */
+            detection_threshold_sigma?: number | null;
+            /** Detection Threshold Mjy Sr */
+            detection_threshold_mjy_sr?: number | null;
+            /** Zero Candidates Reason */
+            zero_candidates_reason?: string | null;
+            /** Residual Map B64 */
+            residual_map_b64?: string | null;
             /** Shape Ny Nx */
             shape_ny_nx: number[];
             /**
@@ -541,6 +564,25 @@ export interface components {
              */
             detectors_available: string[];
             /**
+             * Directly Measured Count
+             * @default 0
+             */
+            directly_measured_count: number;
+            /** Wavelength Min Um */
+            wavelength_min_um?: number | null;
+            /** Wavelength Max Um */
+            wavelength_max_um?: number | null;
+            /**
+             * Data Origin
+             * @default NASA/IPAC IRSA SPHEREx Level-2 FITS
+             */
+            data_origin: string;
+            /**
+             * N Observations Used
+             * @default 0
+             */
+            n_observations_used: number;
+            /**
              * Wavelengths Um
              * @default []
              */
@@ -594,9 +636,9 @@ export interface components {
             /** Dec At Epoch Deg */
             dec_at_epoch_deg: number;
             /** Pmra Mas Yr */
-            pmra_mas_yr: number;
+            pmra_mas_yr?: number | null;
             /** Pmdec Mas Yr */
-            pmdec_mas_yr: number;
+            pmdec_mas_yr?: number | null;
             /** Parallax Mas */
             parallax_mas?: number | null;
             /** G Mag */
@@ -605,6 +647,8 @@ export interface components {
             bp_rp?: number | null;
             /** Ref Epoch */
             ref_epoch: number;
+            /** Catalog Origin */
+            catalog_origin?: string | null;
             /** Png X */
             png_x: number;
             /** Png Y */
@@ -660,6 +704,15 @@ export interface components {
              * @default 15
              */
             fov_arcmin: number;
+            /**
+             * Refine Centroid
+             * @default true
+             */
+            refine_centroid: boolean;
+            /** Target Ra Deg */
+            target_ra_deg?: number | null;
+            /** Target Dec Deg */
+            target_dec_deg?: number | null;
         };
         /** IdentifyObjectResponse */
         IdentifyObjectResponse: {
@@ -702,6 +755,16 @@ export interface components {
             flag_labels: string[];
             /** Is Usable */
             is_usable: boolean;
+            /**
+             * Out Of Footprint
+             * @default false
+             */
+            out_of_footprint: boolean;
+            /**
+             * Partial Saturation
+             * @default false
+             */
+            partial_saturation: boolean;
             /** Wavelength Um */
             wavelength_um: number;
             /** Bandwidth Um */
@@ -710,12 +773,29 @@ export interface components {
             date_obs: string;
             /** Detector */
             detector: string;
+            /** Data Origin */
+            data_origin?: string | null;
+            /**
+             * Is Synthetic
+             * @default false
+             */
+            is_synthetic: boolean;
+            /** Catalog Status */
+            catalog_status?: string | null;
             /** Gaia Crossmatch */
             gaia_crossmatch?: {
                 [key: string]: unknown;
             } | null;
             /** Wise Matches */
             wise_matches?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Simbad Crossmatch */
+            simbad_crossmatch?: {
+                [key: string]: unknown;
+            } | null;
+            /** Possible Matches */
+            possible_matches?: {
                 [key: string]: unknown;
             }[] | null;
         };
@@ -849,6 +929,20 @@ export interface components {
             /** Points */
             points: components["schemas"]["LightCurvePoint"][];
         };
+        /** ManualFrameMark */
+        ManualFrameMark: {
+            /** Obs Id */
+            obs_id: string;
+            /** Ra Deg */
+            ra_deg?: number | null;
+            /** Dec Deg */
+            dec_deg?: number | null;
+            /**
+             * Skipped
+             * @default false
+             */
+            skipped: boolean;
+        };
         /** NominalChannel102 */
         NominalChannel102: {
             /** Channel */
@@ -867,6 +961,10 @@ export interface components {
             flux_ujy?: number | null;
             /** Flux Err Ujy */
             flux_err_ujy?: number | null;
+            /** Reconstructed Flux */
+            reconstructed_flux?: number | null;
+            /** Reconstructed Flux Ujy */
+            reconstructed_flux_ujy?: number | null;
             /** N Exposures */
             n_exposures: number;
             /**
@@ -876,6 +974,11 @@ export interface components {
             directly_measured: boolean;
             /** Measured */
             measured: boolean;
+            /**
+             * Reconstructed
+             * @default false
+             */
+            reconstructed: boolean;
         };
         /** ObjectTrackRequest */
         ObjectTrackRequest: {
@@ -1074,6 +1177,13 @@ export interface components {
             flag_labels: string[];
             /** Is Usable */
             is_usable: boolean;
+            /** Data Origin */
+            data_origin?: string | null;
+            /**
+             * Is Synthetic
+             * @default false
+             */
+            is_synthetic: boolean;
         };
         /** SearchRequest */
         SearchRequest: {
@@ -1222,6 +1332,8 @@ export interface components {
             ra: number | string;
             /** Dec */
             dec?: number | string | null;
+            /** Object Id */
+            object_id?: string | null;
             /** Epochs */
             epochs?: string[] | null;
             /** Earlier Epoch */
@@ -1233,9 +1345,35 @@ export interface components {
              * @default 24
              */
             max_exposures_per_epoch: number;
+            /** Pmra Mas Yr */
+            pmra_mas_yr?: number | null;
+            /** Pmdec Mas Yr */
+            pmdec_mas_yr?: number | null;
+            /** Ref Epoch */
+            ref_epoch?: number | null;
+            /**
+             * Include Model Reconstruction
+             * @default false
+             */
+            include_model_reconstruction: boolean;
+            /**
+             * Flux Unit Mode
+             * @default mjy_sr
+             * @enum {string}
+             */
+            flux_unit_mode: "mjy_sr" | "ujy";
+            /** Manual Positions */
+            manual_positions?: components["schemas"]["ManualFrameMark"][] | null;
+            /**
+             * Use Demo Fixture
+             * @default false
+             */
+            use_demo_fixture: boolean;
         };
         /** SpectrumCompareResponse */
         SpectrumCompareResponse: {
+            /** Object Id */
+            object_id?: string | null;
             /** Ra Deg */
             ra_deg: number;
             /** Dec Deg */
@@ -1250,6 +1388,33 @@ export interface components {
              * @default uJy
              */
             point_source_flux_unit: string;
+            /**
+             * Data Origin
+             * @default NASA/IPAC IRSA SPHEREx Level-2 FITS
+             */
+            data_origin: string;
+            /**
+             * Directly Measured Channels Total
+             * @default 0
+             */
+            directly_measured_channels_total: number;
+            /**
+             * Coverage Summary
+             * @default
+             */
+            coverage_summary: string;
+            /**
+             * Insufficient Coverage
+             * @default false
+             */
+            insufficient_coverage: boolean;
+            /** Insufficient Coverage Message */
+            insufficient_coverage_message?: string | null;
+            /**
+             * Model Reconstruction Enabled
+             * @default false
+             */
+            model_reconstruction_enabled: boolean;
             /** Spectrum Png Url */
             spectrum_png_url?: string | null;
             /** Available Epochs */
@@ -1342,6 +1507,13 @@ export interface components {
             cutout_fits_url: string;
             /** Frame Png Url */
             frame_png_url: string;
+            /**
+             * Manually Marked
+             * @default false
+             */
+            manually_marked: boolean;
+            /** Data Origin */
+            data_origin?: string | null;
         };
         /** TimeLapseRequest */
         TimeLapseRequest: {
@@ -1389,6 +1561,19 @@ export interface components {
              */
             isolate_moving_object: boolean;
             /**
+             * Isolation Radius Pix
+             * @default 5
+             */
+            isolation_radius_pix: number;
+            /** Manual Marks */
+            manual_marks?: components["schemas"]["ManualFrameMark"][] | null;
+            /** Pmra Mas Yr */
+            pmra_mas_yr?: number | null;
+            /** Pmdec Mas Yr */
+            pmdec_mas_yr?: number | null;
+            /** Ref Epoch */
+            ref_epoch?: number | null;
+            /**
              * Max Frames
              * @default 8
              */
@@ -1424,10 +1609,16 @@ export interface components {
             sampling_mode: string;
             /** Isolate Moving Object */
             isolate_moving_object: boolean;
+            /** Isolation Radius Pix */
+            isolation_radius_pix?: number | null;
             /** Can Animate */
             can_animate: boolean;
             /** Total Frames */
             total_frames: number;
+            /** Total Sequence Frames */
+            total_sequence_frames?: number | null;
+            /** Excluded Unmarked Frames */
+            excluded_unmarked_frames?: number | null;
             /** Epochs Covered */
             epochs_covered: string[];
             /** Ordered Dates */
@@ -1446,10 +1637,22 @@ export interface components {
             display_scale: {
                 [key: string]: unknown;
             };
+            /** Initial Ra Deg */
+            initial_ra_deg?: number | null;
+            /** Initial Dec Deg */
+            initial_dec_deg?: number | null;
+            /** Final Ra Deg */
+            final_ra_deg?: number | null;
+            /** Final Dec Deg */
+            final_dec_deg?: number | null;
             /** Angular Displacement Arcsec */
             angular_displacement_arcsec: number;
             /** Time Baseline Days */
             time_baseline_days: number;
+            /** Estimated Motion Arcsec Per Yr */
+            estimated_motion_arcsec_per_yr?: number | null;
+            /** Motion Estimate Disclaimer */
+            motion_estimate_disclaimer?: string | null;
             /** Frame Duration Ms */
             frame_duration_ms: number;
             /** Gif Url */

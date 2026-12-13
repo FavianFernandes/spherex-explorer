@@ -164,6 +164,9 @@ class IdentifyObjectRequest(BaseModel):
     center_ra: Optional[float | str] = None
     center_dec: Optional[float | str] = None
     fov_arcmin: float = Field(15.0, ge=5.0, le=60.0)
+    refine_centroid: bool = Field(True)
+    target_ra_deg: Optional[float] = None
+    target_dec_deg: Optional[float] = None
 
 
 class IdentifyObjectResponse(BaseModel):
@@ -187,12 +190,19 @@ class IdentifyObjectResponse(BaseModel):
     quality_flag: int
     flag_labels: list[str]
     is_usable: bool
+    out_of_footprint: bool = False
+    partial_saturation: bool = False
     wavelength_um: float
     bandwidth_um: float
     date_obs: str
     detector: str
+    data_origin: Optional[str] = None
+    is_synthetic: bool = False
+    catalog_status: Optional[str] = None
     gaia_crossmatch: Optional[dict[str, Any]] = None
     wise_matches: Optional[list[dict[str, Any]]] = None
+    simbad_crossmatch: Optional[dict[str, Any]] = None
+    possible_matches: Optional[list[dict[str, Any]]] = None
 
 
 class RawSpectralPoint(BaseModel):
@@ -210,6 +220,8 @@ class RawSpectralPoint(BaseModel):
     quality_flag: int
     flag_labels: list[str]
     is_usable: bool
+    data_origin: Optional[str] = None
+    is_synthetic: bool = False
 
 
 class NominalChannel102(BaseModel):
@@ -221,9 +233,12 @@ class NominalChannel102(BaseModel):
     flux_err: Optional[float] = None
     flux_ujy: Optional[float] = None
     flux_err_ujy: Optional[float] = None
+    reconstructed_flux: Optional[float] = None
+    reconstructed_flux_ujy: Optional[float] = None
     n_exposures: int
     directly_measured: bool = False
     measured: bool
+    reconstructed: bool = False
 
 
 class EpochSpectrumBundle(BaseModel):
@@ -232,6 +247,11 @@ class EpochSpectrumBundle(BaseModel):
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     detectors_available: list[str] = []
+    directly_measured_count: int = 0
+    wavelength_min_um: Optional[float] = None
+    wavelength_max_um: Optional[float] = None
+    data_origin: str = "NASA/IPAC IRSA SPHEREx Level-2 FITS"
+    n_observations_used: int = 0
     wavelengths_um: list[float] = []
     fluxes: list[Optional[float]] = []
     flux_errs: list[Optional[float]] = []
@@ -251,20 +271,42 @@ class DifferenceChannel102(BaseModel):
     comparable: bool
 
 
+class ManualFrameMark(BaseModel):
+    obs_id: str
+    ra_deg: Optional[float] = None
+    dec_deg: Optional[float] = None
+    skipped: bool = False
+
+
 class SpectrumCompareRequest(BaseModel):
     ra: float | str
     dec: Optional[float | str] = None
+    object_id: Optional[str] = None
     epochs: Optional[list[str]] = None
     earlier_epoch: Optional[str] = None
     later_epoch: Optional[str] = None
     max_exposures_per_epoch: int = Field(24, ge=6, le=180)
+    pmra_mas_yr: Optional[float] = None
+    pmdec_mas_yr: Optional[float] = None
+    ref_epoch: Optional[float] = None
+    include_model_reconstruction: bool = False
+    flux_unit_mode: Literal["mjy_sr", "ujy"] = "mjy_sr"
+    manual_positions: Optional[list[ManualFrameMark]] = None
+    use_demo_fixture: bool = False
 
 
 class SpectrumCompareResponse(BaseModel):
+    object_id: Optional[str] = None
     ra_deg: float
     dec_deg: float
     flux_unit: str = "MJy/sr"
     point_source_flux_unit: str = "uJy"
+    data_origin: str = "NASA/IPAC IRSA SPHEREx Level-2 FITS"
+    directly_measured_channels_total: int = 0
+    coverage_summary: str = ""
+    insufficient_coverage: bool = False
+    insufficient_coverage_message: Optional[str] = None
+    model_reconstruction_enabled: bool = False
     spectrum_png_url: Optional[str] = None
     available_epochs: list[str]
     epoch_spectra: list[EpochSpectrumBundle]
@@ -279,6 +321,7 @@ class DifferenceRequest(BaseModel):
     ra: float | str
     dec: Optional[float | str] = None
     fov_arcmin: float = Field(15.0, ge=5.0, le=60.0)
+    threshold_sigma: float = Field(5.0, ge=2.5, le=12.0)
 
 
 class CandidateMatch(BaseModel):
@@ -310,13 +353,22 @@ class DifferenceResponse(BaseModel):
     diff_key: str
     difference_png_url: str
     significance_png_url: str
+    early_png_url: Optional[str] = None
+    late_png_url: Optional[str] = None
     early_date: str
     late_date: str
+    early_detector: Optional[str] = None
+    late_detector: Optional[str] = None
     early_wavelength_um: float
     late_wavelength_um: float
     photometric_scale_factor: float
     wavelength_compatible: bool
     scientific_warning: Optional[str] = None
+    noise_rms_mjy_sr: Optional[float] = None
+    detection_threshold_sigma: Optional[float] = None
+    detection_threshold_mjy_sr: Optional[float] = None
+    zero_candidates_reason: Optional[str] = None
+    residual_map_b64: Optional[str] = None
     shape_ny_nx: list[int]
     pixel_scale_arcsec: float = 6.15
     orientation: dict[str, str] = {"north": "up", "east": "left", "origin": "top_left"}
@@ -383,6 +435,11 @@ class TimeLapseRequest(BaseModel):
     alignment_mode: Literal["fixed_sky", "follow_object"] = Field("fixed_sky")
     sampling_mode: Literal["epoch_best", "all_compatible"] = Field("epoch_best")
     isolate_moving_object: bool = Field(False)
+    isolation_radius_pix: float = Field(5.0, ge=1.5, le=20.0)
+    manual_marks: Optional[list[ManualFrameMark]] = None
+    pmra_mas_yr: Optional[float] = None
+    pmdec_mas_yr: Optional[float] = None
+    ref_epoch: Optional[float] = None
     max_frames: int = Field(8, ge=2, le=24)
     playback_speed: float = Field(1.0, ge=0.25, le=8.0)
     loop: bool = Field(True)
@@ -411,6 +468,8 @@ class TimeLapseFrameMetadata(BaseModel):
     target_px: PixelPoint
     cutout_fits_url: str
     frame_png_url: str
+    manually_marked: bool = False
+    data_origin: Optional[str] = None
 
 
 class TimeLapseResponse(BaseModel):
@@ -422,8 +481,11 @@ class TimeLapseResponse(BaseModel):
     alignment_mode: str
     sampling_mode: str
     isolate_moving_object: bool
+    isolation_radius_pix: Optional[float] = None
     can_animate: bool
     total_frames: int
+    total_sequence_frames: Optional[int] = None
+    excluded_unmarked_frames: Optional[int] = None
     epochs_covered: list[str]
     ordered_dates: list[str]
     shape_ny_nx: list[int]
@@ -431,8 +493,14 @@ class TimeLapseResponse(BaseModel):
     orientation: dict[str, str]
     flux_unit: str
     display_scale: dict[str, Any]
+    initial_ra_deg: Optional[float] = None
+    initial_dec_deg: Optional[float] = None
+    final_ra_deg: Optional[float] = None
+    final_dec_deg: Optional[float] = None
     angular_displacement_arcsec: float
     time_baseline_days: float
+    estimated_motion_arcsec_per_yr: Optional[float] = None
+    motion_estimate_disclaimer: Optional[str] = None
     frame_duration_ms: int
     gif_url: str
     gif_download_url: str
@@ -519,12 +587,13 @@ class GaiaOverlaySource(BaseModel):
     dec_deg: float
     ra_at_epoch_deg: float
     dec_at_epoch_deg: float
-    pmra_mas_yr: float
-    pmdec_mas_yr: float
+    pmra_mas_yr: Optional[float] = None
+    pmdec_mas_yr: Optional[float] = None
     parallax_mas: Optional[float] = None
     g_mag: Optional[float] = None
     bp_rp: Optional[float] = None
     ref_epoch: float
+    catalog_origin: Optional[str] = None
     png_x: float
     png_y: float
     target_px: PixelPoint
@@ -669,12 +738,31 @@ def search_spherex(req: SearchRequest):
         d = conn.normalize_detector_id(ob["detector"])
         by_det_obs.setdefault(d, []).append(ob)
 
+    cached_lam_map = {
+        ob["obs_id"] + "_" + conn.normalize_detector_id(ob["detector"]): conn.get_cached_wavelength_um(ob["cutout_fits_url"], coord)
+        for ob in obs_list
+    }
+
     enriched_obs: list[dict[str, Any]] = []
     for ob in obs_list:
         d = conn.normalize_detector_id(ob["detector"])
         mjd0 = float(ob["mjd"])
+        lam0 = cached_lam_map.get(ob["obs_id"] + "_" + d)
         same_det = [o for o in by_det_obs.get(d, []) if o["obs_id"] != ob["obs_id"]]
-        same_det.sort(key=lambda o: (0 if abs(float(o["mjd"]) - mjd0) >= 65.0 else 1, abs(float(o["mjd"]) - mjd0 - 180.0)))
+
+        def _comp_key(o: dict[str, Any]) -> tuple[int, int, float, float]:
+            dt = abs(float(o["mjd"]) - mjd0)
+            epoch_rank = 0 if dt >= 65.0 else 1
+            lam_c = cached_lam_map.get(o["obs_id"] + "_" + d)
+            if lam0 is not None and lam_c is not None:
+                dlam = abs(lam_c - lam0)
+                wave_rank = 0 if dlam <= 0.15 else 1
+            else:
+                dlam = 99.0
+                wave_rank = 2
+            return (epoch_rank, wave_rank, dlam, abs(dt - 180.0))
+
+        same_det.sort(key=_comp_key)
         comp = [o["obs_id"] for o in same_det[:15]]
 
         pass_info = conn.parse_survey_pass_info(ob["obs_id"])
@@ -796,6 +884,9 @@ def identify_object(req: IdentifyObjectRequest):
             center_ra=req.center_ra,
             center_dec=req.center_dec,
             fov_arcmin=req.fov_arcmin,
+            refine_centroid=req.refine_centroid,
+            target_ra_deg=req.target_ra_deg,
+            target_dec_deg=req.target_dec_deg,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Object identification failed: {exc}")
@@ -811,7 +902,8 @@ def lookup_object_by_id(object_id: str):
     coord = SkyCoord(ra=ra_deg * u.deg, dec=dec_deg * u.deg, frame="icrs")
     obs = conn.search_spherex_observations(coord, fov_arcmin=15.0)
     gaia_xm = conn.crossmatch_coord_with_gaia_dr3(coord)
-    wise_matches = conn.query_wise_catalog(coord, radius_arcmin=0.5)
+    wise_matches = conn.crossmatch_coord_with_wise(coord, radius_arcsec=15.0)
+    simbad_xm = conn.query_simbad_crossmatch(coord, radius_arcsec=12.0)
     return {
         "object_id": object_id,
         "ra_deg": round(ra_deg, 6),
@@ -821,6 +913,7 @@ def lookup_object_by_id(object_id: str):
         "spherex_observation_count": len(obs),
         "gaia_crossmatch": gaia_xm,
         "wise_matches": wise_matches,
+        "simbad_crossmatch": simbad_xm,
     }
 
 
@@ -846,9 +939,9 @@ def _enrich_epoch_spectrum(spec: dict[str, Any], ep_bucket: dict[str, Any]) -> d
     channels = spec.get("channels_102", [])
     raw_pts = spec.get("raw_points", [])
     wavelengths_um = [float(c["wavelength_um"]) for c in channels]
-    fluxes = [float(c["flux"]) if (c.get("measured") and c.get("flux") is not None) else None for c in channels]
-    flux_errs = [float(c["flux_err"]) if (c.get("measured") and c.get("flux_err") is not None) else None for c in channels]
-    fluxes_ujy = [float(c["flux_ujy"]) if (c.get("measured") and c.get("flux_ujy") is not None) else None for c in channels]
+    fluxes = [float(c["flux"]) if (c.get("directly_measured", c.get("measured")) and c.get("flux") is not None) else None for c in channels]
+    flux_errs = [float(c["flux_err"]) if (c.get("directly_measured", c.get("measured")) and c.get("flux_err") is not None) else None for c in channels]
+    fluxes_ujy = [float(c["flux_ujy"]) if (c.get("directly_measured", c.get("measured")) and c.get("flux_ujy") is not None) else None for c in channels]
 
     obs_date = str(ep_bucket.get("start_date", ""))[:10]
     if raw_pts and not obs_date:
@@ -874,65 +967,19 @@ def compare_spectra(req: SpectrumCompareRequest):
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Invalid RA/Dec coordinates: {exc}")
 
-    for fix_file in conn.FIXTURES_DIR.glob("spectra_*.json"):
-        try:
-            fx = json.loads(fix_file.read_text(encoding="utf-8"))
-            if (
-                abs(float(fx.get("ra_deg", -999)) - coord.ra.deg) < 0.01
-                and abs(float(fx.get("dec_deg", -999)) - coord.dec.deg) < 0.01
-            ):
-                ep_map_fx = {ep["epoch_id"]: ep for ep in fx.get("epoch_spectra", [])}
-                avail_fx = fx.get("available_epochs", [])
-                if req.epochs and any(e not in ep_map_fx for e in req.epochs):
-                    break
-                want_early = req.earlier_epoch or fx.get("earlier_epoch", {}).get("epoch_id")
-                want_late = req.later_epoch or fx.get("later_epoch", {}).get("epoch_id")
-                if want_early not in ep_map_fx or want_late not in ep_map_fx:
-                    break
-
-                if want_early != fx.get("earlier_epoch", {}).get("epoch_id") or want_late != fx.get("later_epoch", {}).get("epoch_id"):
-                    fx["earlier_epoch"] = ep_map_fx[want_early]
-                    fx["later_epoch"] = ep_map_fx[want_late]
-                    fx["difference_spectrum_102"] = sci.compute_102_difference_spectrum(
-                        fx["earlier_epoch"]["channels_102"],
-                        fx["later_epoch"]["channels_102"],
-                    )
-                    fx["spectrum_png_url"] = sci.render_spectrum_comparison_png(
-                        float(fx.get("ra_deg", coord.ra.deg)),
-                        float(fx.get("dec_deg", coord.dec.deg)),
-                        fx["earlier_epoch"],
-                        fx["later_epoch"],
-                        fx["difference_spectrum_102"],
-                        all_epochs=fx.get("epoch_spectra", []),
-                    )
-                if req.epochs:
-                    filtered_ids = [e for e in avail_fx if e in req.epochs]
-                    fx["available_epochs"] = filtered_ids
-                    fx["epoch_spectra"] = [ep_map_fx[e] for e in filtered_ids]
-
-                # Ensure the spectrum plot PNG exists in cache
-                plot_png = fx.get("spectrum_png_url", "")
-                png_name = Path(plot_png).name if plot_png else ""
-                if png_name and not (conn.CACHE_DIR / png_name).exists():
-                    try:
-                        early_s = fx.get("earlier_epoch", {})
-                        late_s = fx.get("later_epoch", {})
-                        diff_s = fx.get("difference_spectrum_102", [])
-                        all_s = fx.get("epoch_spectra", [])
-                        out_url = sci.render_spectrum_comparison_png(
-                            float(fx.get("ra_deg", coord.ra.deg)),
-                            float(fx.get("dec_deg", coord.dec.deg)),
-                            early_s,
-                            late_s,
-                            diff_s,
-                            all_epochs=all_s,
-                        )
-                        fx["spectrum_png_url"] = out_url
-                    except Exception:
-                        pass
-                return fx
-        except Exception:
-            pass
+    # Only use demonstration fixtures when explicitly requested (never silently hijack real source requests)
+    if req.use_demo_fixture:
+        for fix_file in conn.FIXTURES_DIR.glob("spectra_*.json"):
+            try:
+                fx = json.loads(fix_file.read_text(encoding="utf-8"))
+                if (
+                    abs(float(fx.get("ra_deg", -999)) - coord.ra.deg) < 0.0005
+                    and abs(float(fx.get("dec_deg", -999)) - coord.dec.deg) < 0.0005
+                ):
+                    fx["data_origin"] = "Demonstration Fixture (explicitly requested)"
+                    return fx
+            except Exception:
+                pass
 
     obs_list = conn.search_spherex_observations(coord, fov_arcmin=15.0)
     if not obs_list:
@@ -952,26 +999,86 @@ def compare_spectra(req: SpectrumCompareRequest):
         if eid not in target_epoch_ids:
             target_epoch_ids.append(eid)
 
+    manual_pos_map: dict[str, tuple[float, float]] = {}
+    if req.manual_positions:
+        for m in req.manual_positions:
+            if not m.skipped and m.ra_deg is not None and m.dec_deg is not None:
+                manual_pos_map[str(m.obs_id)] = (float(m.ra_deg), float(m.dec_deg))
+
     extracted_map: dict[str, dict[str, Any]] = {}
     for e_idx, eid in enumerate(target_epoch_ids):
         ep_bucket = ep_map[eid]
-        raw_spec = sci.extract_epoch_spectrum(eid, ep_bucket["observations"], coord, req.max_exposures_per_epoch, epoch_idx=e_idx)
+        raw_spec = sci.extract_epoch_spectrum(
+            eid,
+            ep_bucket["observations"],
+            coord,
+            req.max_exposures_per_epoch,
+            epoch_idx=e_idx,
+            include_model_reconstruction=req.include_model_reconstruction,
+            pmra_mas_yr=req.pmra_mas_yr,
+            pmdec_mas_yr=req.pmdec_mas_yr,
+            ref_epoch=req.ref_epoch,
+            manual_positions_by_obs=manual_pos_map or None,
+        )
         extracted_map[eid] = _enrich_epoch_spectrum(raw_spec, ep_bucket)
 
     early_spec = extracted_map[early_id]
     late_spec = extracted_map[late_id]
     diff_102 = sci.compute_102_difference_spectrum(early_spec["channels_102"], late_spec["channels_102"])
     all_ep_list = [extracted_map[eid] for eid in avail_ids if eid in extracted_map]
-    plot_url = sci.render_spectrum_comparison_png(coord.ra.deg, coord.dec.deg, early_spec, late_spec, diff_102, all_epochs=all_ep_list)
+    plot_url = sci.render_spectrum_comparison_png(
+        coord.ra.deg,
+        coord.dec.deg,
+        early_spec,
+        late_spec,
+        diff_102,
+        all_epochs=all_ep_list,
+        flux_unit_mode=req.flux_unit_mode,
+    )
+
+    unique_direct_channels: set[int] = set()
+    epoch_origins: set[str] = set()
+    for ep_s in all_ep_list:
+        if ep_s.get("data_origin") and "Insufficient" not in ep_s["data_origin"]:
+            epoch_origins.add(ep_s["data_origin"])
+        for ch in ep_s.get("channels_102", []):
+            if ch.get("directly_measured"):
+                unique_direct_channels.add(int(ch["channel"]))
+
+    n_unique_direct = len(unique_direct_channels)
+    if n_unique_direct == 0:
+        overall_origin = "Insufficient Archive Coverage"
+        insuff = True
+        insuff_msg = "Insufficient spectral coverage for this object."
+        cov_summary = "0 of 102 channels directly measured"
+    else:
+        insuff = False
+        insuff_msg = None
+        if len(epoch_origins) == 1:
+            overall_origin = next(iter(epoch_origins))
+        elif any("Synthetic" in o for o in epoch_origins):
+            overall_origin = "Mixed NASA IRSA FITS & Synthetic Fallback"
+        else:
+            overall_origin = "NASA/IPAC IRSA SPHEREx Level-2 FITS"
+        cov_summary = f"{n_unique_direct} of 102 channels directly measured across {len(all_ep_list)} epochs"
+
+    obj_id = req.object_id or f"SPX-{coord.ra.deg:.5f}{coord.dec.deg:+.5f}"
 
     return {
+        "object_id": obj_id,
         "ra_deg": round(float(coord.ra.deg), 6),
         "dec_deg": round(float(coord.dec.deg), 6),
         "flux_unit": "MJy/sr",
         "point_source_flux_unit": "uJy",
+        "data_origin": overall_origin,
+        "directly_measured_channels_total": n_unique_direct,
+        "coverage_summary": cov_summary,
+        "insufficient_coverage": insuff,
+        "insufficient_coverage_message": insuff_msg,
+        "model_reconstruction_enabled": req.include_model_reconstruction,
         "spectrum_png_url": plot_url,
         "available_epochs": avail_ids,
-        "epoch_spectra": [extracted_map[eid] for eid in avail_ids if eid in extracted_map],
+        "epoch_spectra": all_ep_list,
         "earlier_epoch": early_spec,
         "later_epoch": late_spec,
         "difference_spectrum_102": diff_102,
@@ -986,7 +1093,11 @@ def difference_images(req: DifferenceRequest):
         raise HTTPException(status_code=422, detail=f"Invalid RA/Dec coordinates: {exc}")
     try:
         return sci.generate_difference_image(
-            req.early_cutout_fits_url, req.late_cutout_fits_url, coord, fov_arcmin=req.fov_arcmin
+            req.early_cutout_fits_url,
+            req.late_cutout_fits_url,
+            coord,
+            fov_arcmin=req.fov_arcmin,
+            threshold_sigma=req.threshold_sigma,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Difference imaging failed: {exc}")
@@ -1033,28 +1144,35 @@ def create_timelapse(req: TimeLapseRequest):
     req_det_raw = str(req.detector or "auto").strip().upper()
     req_det_norm = f"D{conn.normalize_detector_id(req_det_raw)}" if req_det_raw not in ("", "AUTO", "SELECTED_BAND", "ALL") else "AUTO"
 
-    for fix_file in conn.FIXTURES_DIR.glob("timelapse_*.json"):
-        try:
-            fx = json.loads(fix_file.read_text(encoding="utf-8"))
-            if (
-                abs(float(fx.get("query_ra_deg", -999)) - coord.ra.deg) < 0.01
-                and abs(float(fx.get("query_dec_deg", -999)) - coord.dec.deg) < 0.01
-                and abs(float(fx.get("fov_arcmin", 15.0)) - req.fov_arcmin) < 0.1
-                and (req_det_norm == "AUTO" or req_det_norm == fx.get("detector"))
-                and req.alignment_mode == fx.get("alignment_mode")
-                and req.sampling_mode == fx.get("sampling_mode")
-                and req.isolate_moving_object == bool(fx.get("isolate_moving_object", False))
-                and abs(float(req.playback_speed) - 1.0) < 1e-6
-                and req.loop is True
-                and req.max_frames >= int(fx.get("total_frames", 0))
-            ):
-                gif_name = Path(fx.get("gif_url", "")).name
-                # Only return fixture if the GIF file actually exists in cache
-                if gif_name and (conn.CACHE_DIR / gif_name).exists():
-                    return fx
-        except Exception:
-            pass
+    # Only use saved timelapse fixture when not isolating, not supplying manual marks/PM, and exact default params
+    if (
+        not req.isolate_moving_object
+        and not req.manual_marks
+        and req.pmra_mas_yr is None
+        and req.pmdec_mas_yr is None
+    ):
+        for fix_file in conn.FIXTURES_DIR.glob("timelapse_*.json"):
+            try:
+                fx = json.loads(fix_file.read_text(encoding="utf-8"))
+                if (
+                    abs(float(fx.get("query_ra_deg", -999)) - coord.ra.deg) < 0.0005
+                    and abs(float(fx.get("query_dec_deg", -999)) - coord.dec.deg) < 0.0005
+                    and abs(float(fx.get("fov_arcmin", 15.0)) - req.fov_arcmin) < 0.1
+                    and (req_det_norm == "AUTO" or req_det_norm == fx.get("detector"))
+                    and req.alignment_mode == fx.get("alignment_mode")
+                    and req.sampling_mode == fx.get("sampling_mode")
+                    and bool(fx.get("isolate_moving_object", False)) is False
+                    and abs(float(req.playback_speed) - 1.0) < 1e-6
+                    and req.loop is True
+                    and req.max_frames >= int(fx.get("total_frames", 0))
+                ):
+                    gif_name = Path(fx.get("gif_url", "")).name
+                    if gif_name and (conn.CACHE_DIR / gif_name).exists():
+                        return fx
+            except Exception:
+                pass
 
+    manual_marks_dicts = [m.model_dump() for m in req.manual_marks] if req.manual_marks else None
     try:
         return sci.generate_timelapse_sequence(
             coord=coord,
@@ -1067,9 +1185,14 @@ def create_timelapse(req: TimeLapseRequest):
             loop=req.loop,
             target_name=req.target_name,
             isolate_moving_object=req.isolate_moving_object,
+            isolation_radius_pix=req.isolation_radius_pix,
+            manual_marks=manual_marks_dicts,
+            pmra_mas_yr=req.pmra_mas_yr,
+            pmdec_mas_yr=req.pmdec_mas_yr,
+            ref_epoch=req.ref_epoch,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=422 if req.manual_marks else 404, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Time-lapse generation failed: {exc}")
 
@@ -1131,7 +1254,7 @@ def get_multi_mission_overlays(req: OverlaysRequest):
         g["frame_px"] = {}
         for fid, (fwcs, (fny, fnx), _) in extra_frames.items():
             px, py = fwcs.world_to_pixel(sc)
-            pt = {"x": round(float(px), 2), "y": round(float((fny - 1) - float(py)), 2)}
+            pt = {"x": round(float(px) + 0.5, 2), "y": round(float(fny) - 0.5 - float(py), 2)}
             g["frame_px"][fid] = pt
             frame_overlays[fid]["gaia_px"][g["source_id"]] = pt
         g["png_x"] = g["frame_px"]["default"]["x"]
@@ -1143,7 +1266,7 @@ def get_multi_mission_overlays(req: OverlaysRequest):
         w["frame_px"] = {}
         for fid, (fwcs, (fny, fnx), _) in extra_frames.items():
             px, py = fwcs.world_to_pixel(sc)
-            pt = {"x": round(float(px), 2), "y": round(float((fny - 1) - float(py)), 2)}
+            pt = {"x": round(float(px) + 0.5, 2), "y": round(float(fny) - 0.5 - float(py), 2)}
             w["frame_px"][fid] = pt
             frame_overlays[fid]["wise_px"][w["designation"]] = pt
         w["png_x"] = w["frame_px"]["default"]["x"]

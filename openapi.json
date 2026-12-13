@@ -1258,6 +1258,13 @@
             "minimum": 5.0,
             "title": "Fov Arcmin",
             "default": 15.0
+          },
+          "threshold_sigma": {
+            "type": "number",
+            "maximum": 12.0,
+            "minimum": 2.5,
+            "title": "Threshold Sigma",
+            "default": 5.0
           }
         },
         "type": "object",
@@ -1282,6 +1289,28 @@
             "type": "string",
             "title": "Significance Png Url"
           },
+          "early_png_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Early Png Url"
+          },
+          "late_png_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Late Png Url"
+          },
           "early_date": {
             "type": "string",
             "title": "Early Date"
@@ -1289,6 +1318,28 @@
           "late_date": {
             "type": "string",
             "title": "Late Date"
+          },
+          "early_detector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Early Detector"
+          },
+          "late_detector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Late Detector"
           },
           "early_wavelength_um": {
             "type": "number",
@@ -1316,6 +1367,61 @@
               }
             ],
             "title": "Scientific Warning"
+          },
+          "noise_rms_mjy_sr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noise Rms Mjy Sr"
+          },
+          "detection_threshold_sigma": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detection Threshold Sigma"
+          },
+          "detection_threshold_mjy_sr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detection Threshold Mjy Sr"
+          },
+          "zero_candidates_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zero Candidates Reason"
+          },
+          "residual_map_b64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residual Map B64"
           },
           "shape_ny_nx": {
             "items": {
@@ -1485,6 +1591,43 @@
             "title": "Detectors Available",
             "default": []
           },
+          "directly_measured_count": {
+            "type": "integer",
+            "title": "Directly Measured Count",
+            "default": 0
+          },
+          "wavelength_min_um": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Min Um"
+          },
+          "wavelength_max_um": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Max Um"
+          },
+          "data_origin": {
+            "type": "string",
+            "title": "Data Origin",
+            "default": "NASA/IPAC IRSA SPHEREx Level-2 FITS"
+          },
+          "n_observations_used": {
+            "type": "integer",
+            "title": "N Observations Used",
+            "default": 0
+          },
           "wavelengths_um": {
             "items": {
               "type": "number"
@@ -1625,11 +1768,25 @@
             "title": "Dec At Epoch Deg"
           },
           "pmra_mas_yr": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Pmra Mas Yr"
           },
           "pmdec_mas_yr": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Pmdec Mas Yr"
           },
           "parallax_mas": {
@@ -1669,6 +1826,17 @@
             "type": "number",
             "title": "Ref Epoch"
           },
+          "catalog_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Origin"
+          },
           "png_x": {
             "type": "number",
             "title": "Png X"
@@ -1695,8 +1863,6 @@
           "dec_deg",
           "ra_at_epoch_deg",
           "dec_at_epoch_deg",
-          "pmra_mas_yr",
-          "pmdec_mas_yr",
           "ref_epoch",
           "png_x",
           "png_y",
@@ -1809,6 +1975,33 @@
             "minimum": 5.0,
             "title": "Fov Arcmin",
             "default": 15.0
+          },
+          "refine_centroid": {
+            "type": "boolean",
+            "title": "Refine Centroid",
+            "default": true
+          },
+          "target_ra_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ra Deg"
+          },
+          "target_dec_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Dec Deg"
           }
         },
         "type": "object",
@@ -1903,6 +2096,16 @@
             "type": "boolean",
             "title": "Is Usable"
           },
+          "out_of_footprint": {
+            "type": "boolean",
+            "title": "Out Of Footprint",
+            "default": false
+          },
+          "partial_saturation": {
+            "type": "boolean",
+            "title": "Partial Saturation",
+            "default": false
+          },
           "wavelength_um": {
             "type": "number",
             "title": "Wavelength Um"
@@ -1918,6 +2121,33 @@
           "detector": {
             "type": "string",
             "title": "Detector"
+          },
+          "data_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Origin"
+          },
+          "is_synthetic": {
+            "type": "boolean",
+            "title": "Is Synthetic",
+            "default": false
+          },
+          "catalog_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Status"
           },
           "gaia_crossmatch": {
             "anyOf": [
@@ -1945,6 +2175,33 @@
               }
             ],
             "title": "Wise Matches"
+          },
+          "simbad_crossmatch": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Simbad Crossmatch"
+          },
+          "possible_matches": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Possible Matches"
           }
         },
         "type": "object",
@@ -2349,6 +2606,46 @@
         ],
         "title": "LightCurveResponse"
       },
+      "ManualFrameMark": {
+        "properties": {
+          "obs_id": {
+            "type": "string",
+            "title": "Obs Id"
+          },
+          "ra_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ra Deg"
+          },
+          "dec_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dec Deg"
+          },
+          "skipped": {
+            "type": "boolean",
+            "title": "Skipped",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "obs_id"
+        ],
+        "title": "ManualFrameMark"
+      },
       "NominalChannel102": {
         "properties": {
           "channel": {
@@ -2411,6 +2708,28 @@
             ],
             "title": "Flux Err Ujy"
           },
+          "reconstructed_flux": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconstructed Flux"
+          },
+          "reconstructed_flux_ujy": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconstructed Flux Ujy"
+          },
           "n_exposures": {
             "type": "integer",
             "title": "N Exposures"
@@ -2423,6 +2742,11 @@
           "measured": {
             "type": "boolean",
             "title": "Measured"
+          },
+          "reconstructed": {
+            "type": "boolean",
+            "title": "Reconstructed",
+            "default": false
           }
         },
         "type": "object",
@@ -2953,6 +3277,22 @@
           "is_usable": {
             "type": "boolean",
             "title": "Is Usable"
+          },
+          "data_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Origin"
+          },
+          "is_synthetic": {
+            "type": "boolean",
+            "title": "Is Synthetic",
+            "default": false
           }
         },
         "type": "object",
@@ -3408,6 +3748,17 @@
             ],
             "title": "Dec"
           },
+          "object_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Id"
+          },
           "epochs": {
             "anyOf": [
               {
@@ -3450,6 +3801,72 @@
             "minimum": 6.0,
             "title": "Max Exposures Per Epoch",
             "default": 24
+          },
+          "pmra_mas_yr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmra Mas Yr"
+          },
+          "pmdec_mas_yr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmdec Mas Yr"
+          },
+          "ref_epoch": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Epoch"
+          },
+          "include_model_reconstruction": {
+            "type": "boolean",
+            "title": "Include Model Reconstruction",
+            "default": false
+          },
+          "flux_unit_mode": {
+            "type": "string",
+            "enum": [
+              "mjy_sr",
+              "ujy"
+            ],
+            "title": "Flux Unit Mode",
+            "default": "mjy_sr"
+          },
+          "manual_positions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ManualFrameMark"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Positions"
+          },
+          "use_demo_fixture": {
+            "type": "boolean",
+            "title": "Use Demo Fixture",
+            "default": false
           }
         },
         "type": "object",
@@ -3460,6 +3877,17 @@
       },
       "SpectrumCompareResponse": {
         "properties": {
+          "object_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Id"
+          },
           "ra_deg": {
             "type": "number",
             "title": "Ra Deg"
@@ -3477,6 +3905,42 @@
             "type": "string",
             "title": "Point Source Flux Unit",
             "default": "uJy"
+          },
+          "data_origin": {
+            "type": "string",
+            "title": "Data Origin",
+            "default": "NASA/IPAC IRSA SPHEREx Level-2 FITS"
+          },
+          "directly_measured_channels_total": {
+            "type": "integer",
+            "title": "Directly Measured Channels Total",
+            "default": 0
+          },
+          "coverage_summary": {
+            "type": "string",
+            "title": "Coverage Summary",
+            "default": ""
+          },
+          "insufficient_coverage": {
+            "type": "boolean",
+            "title": "Insufficient Coverage",
+            "default": false
+          },
+          "insufficient_coverage_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Insufficient Coverage Message"
+          },
+          "model_reconstruction_enabled": {
+            "type": "boolean",
+            "title": "Model Reconstruction Enabled",
+            "default": false
           },
           "spectrum_png_url": {
             "anyOf": [
@@ -3755,6 +4219,22 @@
           "frame_png_url": {
             "type": "string",
             "title": "Frame Png Url"
+          },
+          "manually_marked": {
+            "type": "boolean",
+            "title": "Manually Marked",
+            "default": false
+          },
+          "data_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Origin"
           }
         },
         "type": "object",
@@ -3864,6 +4344,60 @@
             "title": "Isolate Moving Object",
             "default": false
           },
+          "isolation_radius_pix": {
+            "type": "number",
+            "maximum": 20.0,
+            "minimum": 1.5,
+            "title": "Isolation Radius Pix",
+            "default": 5.0
+          },
+          "manual_marks": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ManualFrameMark"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Marks"
+          },
+          "pmra_mas_yr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmra Mas Yr"
+          },
+          "pmdec_mas_yr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmdec Mas Yr"
+          },
+          "ref_epoch": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Epoch"
+          },
           "max_frames": {
             "type": "integer",
             "maximum": 24.0,
@@ -3938,6 +4472,17 @@
             "type": "boolean",
             "title": "Isolate Moving Object"
           },
+          "isolation_radius_pix": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isolation Radius Pix"
+          },
           "can_animate": {
             "type": "boolean",
             "title": "Can Animate"
@@ -3945,6 +4490,28 @@
           "total_frames": {
             "type": "integer",
             "title": "Total Frames"
+          },
+          "total_sequence_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Sequence Frames"
+          },
+          "excluded_unmarked_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excluded Unmarked Frames"
           },
           "epochs_covered": {
             "items": {
@@ -3987,6 +4554,50 @@
             "type": "object",
             "title": "Display Scale"
           },
+          "initial_ra_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Ra Deg"
+          },
+          "initial_dec_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Dec Deg"
+          },
+          "final_ra_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Ra Deg"
+          },
+          "final_dec_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Dec Deg"
+          },
           "angular_displacement_arcsec": {
             "type": "number",
             "title": "Angular Displacement Arcsec"
@@ -3994,6 +4605,28 @@
           "time_baseline_days": {
             "type": "number",
             "title": "Time Baseline Days"
+          },
+          "estimated_motion_arcsec_per_yr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Motion Arcsec Per Yr"
+          },
+          "motion_estimate_disclaimer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motion Estimate Disclaimer"
           },
           "frame_duration_ms": {
             "type": "integer",

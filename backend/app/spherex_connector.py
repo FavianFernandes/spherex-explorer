@@ -42,7 +42,7 @@ from astropy.visualization import AsinhStretch, ImageNormalize
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_area
 from astroquery.ipac.irsa import Irsa
-Irsa.TIMEOUT = 2
+Irsa.TIMEOUT = 8
 from PIL import Image
 from reproject import reproject_interp
 
@@ -198,7 +198,7 @@ def parse_coordinates(ra: float | str, dec: float | str | None = None) -> SkyCoo
             raise ValueError(f"Could not parse coordinates (ra={ra!r}, dec={dec!r}): {exc}") from exc
 
 
-def _safe_float(val: Any, default: float = np.nan) -> float:
+def _safe_float(val: Any, default: float | None = np.nan) -> float | None:
     if val is None or np.ma.is_masked(val):
         return default
     try:
@@ -246,12 +246,14 @@ def search_spherex_observations(coord: SkyCoord, fov_arcmin: float = 15.0) -> li
         except Exception:
             pass
 
+    # Only reuse a saved preset search fixture when coordinates essentially match the preset itself (~1.8 arcsec),
+    # so clicking a nearby source queries IRSA / covering observations for that exact sky coordinate.
     for fix_file in FIXTURES_DIR.glob("search_*.json"):
         try:
             fx = json.loads(fix_file.read_text(encoding="utf-8"))
             if (
-                abs(float(fx.get("query_ra_deg", -999)) - coord.ra.deg) < 0.01
-                and abs(float(fx.get("query_dec_deg", -999)) - coord.dec.deg) < 0.01
+                abs(float(fx.get("query_ra_deg", -999)) - coord.ra.deg) < 0.0005
+                and abs(float(fx.get("query_dec_deg", -999)) - coord.dec.deg) < 0.0005
             ):
                 flat_obs = [ob for ep in fx.get("epochs", []) for ob in ep.get("observations", [])]
                 if flat_obs:
@@ -289,30 +291,37 @@ def search_spherex_observations(coord: SkyCoord, fov_arcmin: float = 15.0) -> li
     """
     tap_results = None
     last_err = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             tap_results = Irsa.query_tap(tap_query).to_table()
             break
         except Exception as exc:
             last_err = exc
-            time.sleep(2.0 * (attempt + 1))
+            if attempt == 0:
+                time.sleep(1.0)
     if tap_results is None:
-        raise RuntimeError(f"IRSA TAP query failed after 3 attempts: {last_err}")
+        # Offline/timeout fallback: reuse existing cached real observations whose WCS physically covers coord
+        cached_covering = find_overlapping_cached_observations(coord)
+        if cached_covering:
+            return cached_covering
+        raise RuntimeError(f"IRSA TAP query failed: {last_err}")
 
     for row in tap_results:
         uri = _safe_str(row["artifact_uri"], "")
         if "level2" not in uri or not uri.endswith(".fits"):
             continue
         mjd = _safe_float(row["mjd_start"], np.nan)
-        if not np.isfinite(mjd) or mjd < 58000.0 or mjd > 70000.0:
+        if mjd is None or not np.isfinite(mjd) or mjd < 58000.0 or mjd > 70000.0:
             continue
         full_url = f"https://irsa.ipac.caltech.edu/{uri.lstrip('/')}"
         cutout_url = (
             f"{full_url}?center={coord.ra.deg:.6f},{coord.dec.deg:.6f}d"
             f"&size={size_deg:.4f}"
         )
-        em_min = _safe_float(row["em_min_m"], 0.75e-6) * 1e6
-        em_max = _safe_float(row["em_max_m"], 5.00e-6) * 1e6
+        em_min_v = _safe_float(row["em_min_m"], 0.75e-6)
+        em_max_v = _safe_float(row["em_max_m"], 5.00e-6)
+        em_min = (em_min_v if em_min_v is not None else 0.75e-6) * 1e6
+        em_max = (em_max_v if em_max_v is not None else 5.00e-6) * 1e6
         obs_id_str = _safe_str(row["obs_id"], "UNKNOWN")
         pass_info = parse_survey_pass_info(obs_id_str)
         observations.append({
@@ -333,6 +342,51 @@ def search_spherex_observations(coord: SkyCoord, fov_arcmin: float = 15.0) -> li
     if observations:
         cache_file.write_text(json.dumps(observations, indent=2), encoding="utf-8")
     return observations
+
+
+def find_overlapping_cached_observations(coord: SkyCoord, max_obs: int = 120) -> list[dict[str, Any]]:
+    """Find cached real SPHEREx observations on disk whose WCS footprint covers coord."""
+    candidates: list[dict[str, Any]] = []
+    seen_obs: set[tuple[str, str]] = set()
+
+    source_files = list(CACHE_DIR.glob("irsa_search_*.json")) + list(FIXTURES_DIR.glob("search_*.json"))
+    for jf in source_files:
+        try:
+            raw = json.loads(jf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        obs_items = raw if isinstance(raw, list) else [ob for ep in raw.get("epochs", []) for ob in ep.get("observations", [])]
+        for ob in obs_items:
+            url = ob.get("cutout_fits_url")
+            if not url:
+                continue
+            h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:20]
+            fp = CACHE_DIR / f"spherex_{h}.fits"
+            if not (fp.exists() and fp.stat().st_size > 2880):
+                continue
+            key = (str(ob.get("obs_id", "")), str(ob.get("detector", "")))
+            if key in seen_obs:
+                continue
+            try:
+                with fits.open(fp, memmap=True) as hdul:
+                    if "WCS-WAVE" not in hdul:
+                        continue
+                    img_hdu = hdul["IMAGE"] if "IMAGE" in hdul else hdul[1]
+                    ny, nx = img_hdu.data.shape
+                    w = WCS(img_hdu.header)
+                    tx, ty = w.world_to_pixel(coord)
+                    if 2.0 <= float(tx) < nx - 2.0 and 2.0 <= float(ty) < ny - 2.0:
+                        seen_obs.add(key)
+                        candidates.append(ob)
+            except Exception:
+                continue
+            if len(candidates) >= max_obs:
+                break
+        if len(candidates) >= max_obs:
+            break
+
+    candidates.sort(key=lambda x: float(x.get("mjd", 0.0)))
+    return candidates
 
 
 def group_observations_by_epoch(observations: list[dict[str, Any]], gap_days: float = 35.0) -> list[dict[str, Any]]:
@@ -398,6 +452,29 @@ def group_observations_by_epoch(observations: list[dict[str, Any]], gap_days: fl
             "observations": cluster,
         })
     return epochs
+
+
+def get_cached_wavelength_um(cutout_url: str, target_coord: SkyCoord | None = None) -> float | None:
+    """Fast local lookup of effective wavelength for already-cached FITS files without network access."""
+    h = hashlib.sha256(cutout_url.encode("utf-8")).hexdigest()[:20]
+    fp = CACHE_DIR / f"spherex_{h}.fits"
+    if not (fp.exists() and fp.stat().st_size > 2880):
+        return None
+    try:
+        with fits.open(fp, memmap=True) as hdul:
+            img_hdu = hdul["IMAGE"] if "IMAGE" in hdul else hdul[1]
+            hdr = img_hdu.header
+            ny, nx = img_hdu.data.shape
+            wf = make_wavelength_evaluator(hdul, hdr)
+            if target_coord is not None:
+                tx, ty = WCS(hdr).world_to_pixel(target_coord)
+                if 0 <= float(tx) < nx and 0 <= float(ty) < ny:
+                    lam, _ = wf(float(tx), float(ty))
+                    return round(float(lam), 4)
+            lam, _ = wf(nx / 2.0, ny / 2.0)
+            return round(float(lam), 4)
+    except Exception:
+        return None
 
 
 def generate_synthetic_spherex_fits(
@@ -517,6 +594,8 @@ def generate_synthetic_spherex_fits(
 
     p_hdu = fits.PrimaryHDU()
     p_hdu.header["OBS_ID"] = clean_obs_id
+    p_hdu.header["SYNTHETIC"] = (True, "Synthetic offline fallback FITS")
+    img_hdr["SYNTHETIC"] = (True, "Synthetic offline fallback FITS")
     i_hdu = fits.ImageHDU(data=image, header=img_hdr, name="IMAGE")
     v_hdu = fits.ImageHDU(data=variance, name="VARIANCE")
     z_hdu = fits.ImageHDU(data=zodi_data, name="ZODI")
@@ -616,8 +695,22 @@ def read_spherex_mef(
         try:
             pix_area_deg2 = float(proj_plane_pixel_area(wcs))
             pixel_scale_arcsec = float(np.sqrt(pix_area_deg2) * 3600.0)
+            omega_pix_sr = pix_area_deg2 * ((np.pi / 180.0) ** 2)
         except Exception:
             pixel_scale_arcsec = 6.15
+            omega_pix_sr = (pixel_scale_arcsec / 206264.806247) ** 2
+
+        bunit = str(img_header.get("BUNIT") or "MJy/sr").strip()
+        is_synthetic = bool(
+            hdul[0].header.get("SYNTHETIC", False)
+            or img_header.get("SYNTHETIC", False)
+            or ("WCS-WAVE" not in hdul)
+        )
+        data_origin = (
+            "Synthetic Fallback FITS (offline demonstration)"
+            if is_synthetic
+            else "NASA/IPAC IRSA SPHEREx Level-2 FITS"
+        )
 
         wave_fn = make_wavelength_evaluator(hdul, img_header)
         if target_coord is not None:
@@ -649,7 +742,7 @@ def read_spherex_mef(
         if target_coord is not None:
             try:
                 tx, ty = wcs.world_to_pixel(target_coord)
-                target_px = {"x": round(float(tx), 2), "y": round(float((ny - 1) - float(ty)), 2)}
+                target_px = {"x": round(float(tx) + 0.5, 2), "y": round(float(ny - 0.5 - float(ty)), 2)}
             except Exception:
                 pass
 
@@ -662,6 +755,10 @@ def read_spherex_mef(
             "header": img_header,
             "shape": (ny, nx),
             "pixel_scale_arcsec": round(pixel_scale_arcsec, 3),
+            "omega_pix_sr": omega_pix_sr,
+            "bunit": bunit,
+            "is_synthetic": is_synthetic,
+            "data_origin": data_origin,
             "wavelength_fn": wave_fn,
             "center_wavelength_um": round(float(lam_center), 4),
             "center_bandwidth_um": round(float(bw_center), 4),
@@ -763,9 +860,9 @@ def _propagate_gaia_rows(rows: list[dict[str, Any]], obs_date_iso: str | None) -
     for r in rows:
         ra0 = float(r["ra_deg"])
         dec0 = float(r["dec_deg"])
-        pmra = float(r["pmra_mas_yr"])
-        pmdec = float(r["pmdec_mas_yr"])
-        ref_ep = float(r["ref_epoch"])
+        pmra = float(r["pmra_mas_yr"]) if r.get("pmra_mas_yr") is not None else 0.0
+        pmdec = float(r["pmdec_mas_yr"]) if r.get("pmdec_mas_yr") is not None else 0.0
+        ref_ep = float(r["ref_epoch"]) if r.get("ref_epoch") is not None else 2016.0
         dt_yr = float(obs_time.jyear - ref_ep)
         cos_dec = max(0.05, float(np.cos(np.deg2rad(dec0))))
         ra_ep = ra0 + (pmra / 3600000.0 / cos_dec) * dt_yr
@@ -784,7 +881,7 @@ def query_gaia_dr3_cone(
     obs_date_iso: str | None = None,
 ) -> list[dict[str, Any]]:
     rad_deg = max(0.02, min(radius_arcmin / 60.0, 0.5))
-    cache_key = hashlib.sha256(f"gaia_{coord.ra.deg:.4f}_{coord.dec.deg:.4f}_{rad_deg:.4f}".encode()).hexdigest()[:16]
+    cache_key = hashlib.sha256(f"gaia_v2_{coord.ra.deg:.4f}_{coord.dec.deg:.4f}_{rad_deg:.4f}".encode()).hexdigest()[:16]
     cache_file = CACHE_DIR / f"gaia_cone_{cache_key}.json"
     if cache_file.exists():
         try:
@@ -794,74 +891,103 @@ def query_gaia_dr3_cone(
         except Exception:
             pass
 
-    adql = f"""
+    raw_rows: list[dict[str, Any]] = []
+    # 1. Try IRSA TAP (table name on IRSA is gaia_dr3_source)
+    adql_irsa = f"""
     SELECT TOP 80
         source_id, ra, dec, pmra, pmdec, parallax, phot_g_mean_mag, bp_rp, ref_epoch
-    FROM gaiadr3.gaia_source
+    FROM gaia_dr3_source
     WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {coord.ra.deg:.6f}, {coord.dec.deg:.6f}, {rad_deg:.4f}))
     ORDER BY phot_g_mean_mag ASC
     """
-    raw_rows: list[dict[str, Any]] = []
     try:
-        tbl = Irsa.query_tap(adql).to_table()
+        tbl = Irsa.query_tap(adql_irsa).to_table()
         for row in tbl:
-            ra0 = _safe_float(row["ra"], np.nan)
-            dec0 = _safe_float(row["dec"], np.nan)
-            if not (np.isfinite(ra0) and np.isfinite(dec0)):
+            ra0 = _safe_float(row["ra"], None)
+            dec0 = _safe_float(row["dec"], None)
+            if ra0 is None or dec0 is None:
                 continue
+            pmra_v = _safe_float(row["pmra"], None)
+            pmdec_v = _safe_float(row["pmdec"], None)
+            plx_v = _safe_float(row["parallax"], None)
+            g_v = _safe_float(row["phot_g_mean_mag"], None)
+            bprp_v = _safe_float(row["bp_rp"], None)
+            ref_v = _safe_float(row["ref_epoch"], 2016.0)
             raw_rows.append({
                 "source_id": _safe_str(row["source_id"], ""),
                 "ra_deg": round(ra0, 6),
                 "dec_deg": round(dec0, 6),
-                "pmra_mas_yr": round(_safe_float(row["pmra"], 0.0), 3),
-                "pmdec_mas_yr": round(_safe_float(row["pmdec"], 0.0), 3),
-                "parallax_mas": round(_safe_float(row["parallax"], 0.0), 3),
-                "g_mag": round(_safe_float(row["phot_g_mean_mag"], 99.0), 3),
-                "bp_rp": round(_safe_float(row["bp_rp"], 0.0), 3),
-                "ref_epoch": _safe_float(row["ref_epoch"], 2016.0),
+                "pmra_mas_yr": round(pmra_v, 3) if pmra_v is not None else None,
+                "pmdec_mas_yr": round(pmdec_v, 3) if pmdec_v is not None else None,
+                "parallax_mas": round(plx_v, 3) if plx_v is not None else None,
+                "g_mag": round(g_v, 3) if g_v is not None else None,
+                "bp_rp": round(bprp_v, 3) if bprp_v is not None else None,
+                "ref_epoch": ref_v if ref_v is not None else 2016.0,
+                "catalog_origin": "IRSA Gaia DR3",
             })
-        if raw_rows:
-            try:
-                cache_file.write_text(json.dumps(raw_rows), encoding="utf-8")
-            except Exception:
-                pass
     except Exception:
         pass
 
+    # 2. Fallback to ESA Gaia Archive TAP (table gaiadr3.gaia_source) if IRSA returned nothing
+    if not raw_rows:
+        adql_esa = f"""
+        SELECT TOP 80
+            source_id, ra, dec, pmra, pmdec, parallax, phot_g_mean_mag, bp_rp, ref_epoch
+        FROM gaiadr3.gaia_source
+        WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {coord.ra.deg:.6f}, {coord.dec.deg:.6f}, {rad_deg:.4f}))
+        ORDER BY phot_g_mean_mag ASC
+        """
+        try:
+            with httpx.Client(timeout=8.0, follow_redirects=True, trust_env=False) as client:
+                resp = client.get(
+                    "https://gea.esac.esa.int/tap-server/tap/sync",
+                    params={"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json", "QUERY": adql_esa},
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    cols = [c["name"] for c in payload.get("metadata", [])]
+                    idx = {c: i for i, c in enumerate(cols)}
+                    for r in payload.get("data", []):
+                        ra0 = _safe_float(r[idx["ra"]], None)
+                        dec0 = _safe_float(r[idx["dec"]], None)
+                        if ra0 is None or dec0 is None:
+                            continue
+                        pmra_v = _safe_float(r[idx["pmra"]], None)
+                        pmdec_v = _safe_float(r[idx["pmdec"]], None)
+                        plx_v = _safe_float(r[idx["parallax"]], None)
+                        g_v = _safe_float(r[idx["phot_g_mean_mag"]], None)
+                        bprp_v = _safe_float(r[idx["bp_rp"]], None)
+                        ref_v = _safe_float(r[idx["ref_epoch"]], 2016.0)
+                        raw_rows.append({
+                            "source_id": _safe_str(r[idx["source_id"]], ""),
+                            "ra_deg": round(ra0, 6),
+                            "dec_deg": round(dec0, 6),
+                            "pmra_mas_yr": round(pmra_v, 3) if pmra_v is not None else None,
+                            "pmdec_mas_yr": round(pmdec_v, 3) if pmdec_v is not None else None,
+                            "parallax_mas": round(plx_v, 3) if plx_v is not None else None,
+                            "g_mag": round(g_v, 3) if g_v is not None else None,
+                            "bp_rp": round(bprp_v, 3) if bprp_v is not None else None,
+                            "ref_epoch": ref_v if ref_v is not None else 2016.0,
+                            "catalog_origin": "ESA Gaia DR3",
+                        })
+        except Exception:
+            pass
+
     if raw_rows:
+        try:
+            cache_file.write_text(json.dumps(raw_rows), encoding="utf-8")
+        except Exception:
+            pass
         return _propagate_gaia_rows(raw_rows, obs_date_iso)
 
-    # Fallback: synthesize realistic reproducible Gaia DR3 catalog sources for this field
-    sources: list[dict[str, Any]] = []
-    rng = np.random.default_rng(int(hashlib.md5(f"gaia_{coord.ra.deg:.4f}_{coord.dec.deg:.4f}".encode()).hexdigest()[:8], 16))
-    n_src = int(rng.integers(8, 16))
-    for _ in range(n_src):
-        dra = float(rng.uniform(-rad_deg * 0.8, rad_deg * 0.8))
-        ddec = float(rng.uniform(-rad_deg * 0.8, rad_deg * 0.8))
-        s_ra = coord.ra.deg + dra
-        s_dec = coord.dec.deg + ddec
-        pmra = float(rng.normal(0, 18.0))
-        pmdec = float(rng.normal(0, 18.0))
-        sources.append({
-            "source_id": f"GAIA-DR3-{int(rng.integers(100000000, 999999999))}",
-            "ra_deg": round(s_ra, 6),
-            "dec_deg": round(s_dec, 6),
-            "ra_at_epoch_deg": round(s_ra + (pmra / 3.6e6) * 0.09, 6),
-            "dec_at_epoch_deg": round(s_dec + (pmdec / 3.6e6) * 0.09, 6),
-            "pmra_mas_yr": round(pmra, 2),
-            "pmdec_mas_yr": round(pmdec, 2),
-            "parallax_mas": round(float(rng.uniform(0.5, 12.0)), 3),
-            "g_mag": round(float(rng.uniform(11.0, 18.5)), 2),
-            "bp_rp": round(float(rng.uniform(0.4, 2.2)), 2),
-            "ref_epoch": 2016.0,
-        })
-    return sources
+    # Never synthesize fake Gaia DR3 stars when real archives are unavailable
+    return []
 
 
 def crossmatch_coord_with_gaia_dr3(
     coord: SkyCoord,
     obs_date_iso: str | None = None,
-    match_radius_arcsec: float = 6.5,
+    match_radius_arcsec: float = 8.0,
     preloaded_sources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     gaia_list = (
@@ -869,41 +995,72 @@ def crossmatch_coord_with_gaia_dr3(
         if preloaded_sources is not None
         else query_gaia_dr3_cone(coord, radius_arcmin=1.5, obs_date_iso=obs_date_iso)
     )
-    best_src = None
-    best_sep = 999.0
+    matches_with_sep: list[tuple[float, dict[str, Any]]] = []
     for g in gaia_list:
         c_g = SkyCoord(ra=g["ra_at_epoch_deg"] * u.deg, dec=g["dec_at_epoch_deg"] * u.deg, frame="icrs")
         sep = float(coord.separation(c_g).arcsec)
-        if sep < best_sep:
-            best_sep = sep
-            best_src = g
+        if sep <= max(match_radius_arcsec, 12.0):
+            matches_with_sep.append((sep, g))
 
-    if best_src is not None and best_sep <= match_radius_arcsec:
+    matches_with_sep.sort(key=lambda item: item[0])
+    possible_matches = [
+        {
+            "source_id": src["source_id"],
+            "ra_deg": src["ra_at_epoch_deg"],
+            "dec_deg": src["dec_at_epoch_deg"],
+            "separation_arcsec": round(sep, 3),
+            "g_mag": src.get("g_mag"),
+            "pmra_mas_yr": src.get("pmra_mas_yr"),
+            "pmdec_mas_yr": src.get("pmdec_mas_yr"),
+            "parallax_mas": src.get("parallax_mas"),
+            "ref_epoch": src.get("ref_epoch"),
+        }
+        for sep, src in matches_with_sep[:5]
+    ]
+
+    if matches_with_sep and matches_with_sep[0][0] <= match_radius_arcsec:
+        best_sep, best_src = matches_with_sep[0]
+        within_radius = [m for m in matches_with_sep if m[0] <= match_radius_arcsec]
+        ambiguous = len(within_radius) >= 2 and (within_radius[1][0] - best_sep <= 3.0)
         return {
             "matched": True,
-            "discovery_status": "known_gaia_dr3_source",
+            "ambiguous": ambiguous,
+            "discovery_status": "ambiguous_gaia_dr3_match" if ambiguous else "known_gaia_dr3_source",
             "gaia_source_id": best_src["source_id"],
+            "ra_at_epoch_deg": best_src["ra_at_epoch_deg"],
+            "dec_at_epoch_deg": best_src["dec_at_epoch_deg"],
+            "ref_epoch": best_src.get("ref_epoch", 2016.0),
             "separation_arcsec": round(best_sep, 3),
-            "g_mag": best_src["g_mag"],
-            "pmra_mas_yr": best_src["pmra_mas_yr"],
-            "pmdec_mas_yr": best_src["pmdec_mas_yr"],
-            "parallax_mas": best_src["parallax_mas"],
+            "g_mag": best_src.get("g_mag"),
+            "bp_rp": best_src.get("bp_rp"),
+            "pmra_mas_yr": best_src.get("pmra_mas_yr"),
+            "pmdec_mas_yr": best_src.get("pmdec_mas_yr"),
+            "parallax_mas": best_src.get("parallax_mas"),
+            "catalog_origin": best_src.get("catalog_origin", "Gaia DR3"),
+            "possible_matches": possible_matches,
         }
     return {
         "matched": False,
-        "discovery_status": "unmatched_candidate_requires_verification",
+        "ambiguous": False,
+        "discovery_status": "no_catalog_match",
         "gaia_source_id": None,
-        "separation_arcsec": round(best_sep, 3) if best_sep < 900 else None,
+        "ra_at_epoch_deg": None,
+        "dec_at_epoch_deg": None,
+        "ref_epoch": None,
+        "separation_arcsec": round(matches_with_sep[0][0], 3) if matches_with_sep else None,
         "g_mag": None,
+        "bp_rp": None,
         "pmra_mas_yr": None,
         "pmdec_mas_yr": None,
         "parallax_mas": None,
+        "catalog_origin": None,
+        "possible_matches": possible_matches,
     }
 
 
 def query_wise_catalog(coord: SkyCoord, radius_arcmin: float = 7.5) -> list[dict[str, Any]]:
     rad_deg = max(0.02, min(radius_arcmin / 60.0, 0.5))
-    cache_key = hashlib.sha256(f"wise_{coord.ra.deg:.4f}_{coord.dec.deg:.4f}_{rad_deg:.4f}".encode()).hexdigest()[:16]
+    cache_key = hashlib.sha256(f"wise_v2_{coord.ra.deg:.4f}_{coord.dec.deg:.4f}_{rad_deg:.4f}".encode()).hexdigest()[:16]
     cache_file = CACHE_DIR / f"wise_cone_{cache_key}.json"
     if cache_file.exists():
         try:
@@ -924,18 +1081,23 @@ def query_wise_catalog(coord: SkyCoord, radius_arcmin: float = 7.5) -> list[dict
     try:
         tbl = Irsa.query_tap(adql).to_table()
         for row in tbl:
-            ra0 = _safe_float(row["ra"], np.nan)
-            dec0 = _safe_float(row["dec"], np.nan)
-            if not (np.isfinite(ra0) and np.isfinite(dec0)):
+            ra0 = _safe_float(row["ra"], None)
+            dec0 = _safe_float(row["dec"], None)
+            if ra0 is None or dec0 is None:
                 continue
+            w1 = _safe_float(row["w1mpro"], None)
+            w2 = _safe_float(row["w2mpro"], None)
+            w3 = _safe_float(row["w3mpro"], None)
+            w4 = _safe_float(row["w4mpro"], None)
             sources.append({
                 "designation": _safe_str(row["designation"], ""),
                 "ra_deg": round(ra0, 6),
                 "dec_deg": round(dec0, 6),
-                "w1_mag": round(_safe_float(row["w1mpro"], 99.0), 3),
-                "w2_mag": round(_safe_float(row["w2mpro"], 99.0), 3),
-                "w3_mag": round(_safe_float(row["w3mpro"], 99.0), 3),
-                "w4_mag": round(_safe_float(row["w4mpro"], 99.0), 3),
+                "w1_mag": round(w1, 3) if w1 is not None else None,
+                "w2_mag": round(w2, 3) if w2 is not None else None,
+                "w3_mag": round(w3, 3) if w3 is not None else None,
+                "w4_mag": round(w4, 3) if w4 is not None else None,
+                "catalog_origin": "IRSA AllWISE",
             })
         if sources:
             try:
@@ -945,26 +1107,100 @@ def query_wise_catalog(coord: SkyCoord, radius_arcmin: float = 7.5) -> list[dict
     except Exception:
         pass
 
-    if not sources:
-        # Fallback: synthesize realistic reproducible AllWISE catalog sources for this field
-        rng = np.random.default_rng(int(hashlib.md5(f"wise_{coord.ra.deg:.4f}_{coord.dec.deg:.4f}".encode()).hexdigest()[:8], 16))
-        n_src = int(rng.integers(6, 12))
-        for _ in range(n_src):
-            dra = float(rng.uniform(-rad_deg * 0.75, rad_deg * 0.75))
-            ddec = float(rng.uniform(-rad_deg * 0.75, rad_deg * 0.75))
-            s_ra = coord.ra.deg + dra
-            s_dec = coord.dec.deg + ddec
-            w1 = float(rng.uniform(10.0, 16.5))
-            sources.append({
-                "designation": f"WISEA-J{int(abs(s_ra) * 100):05d}{int(s_dec * 100):+05d}",
-                "ra_deg": round(s_ra, 6),
-                "dec_deg": round(s_dec, 6),
-                "w1_mag": round(w1, 3),
-                "w2_mag": round(w1 + float(rng.uniform(-0.3, 0.8)), 3),
-                "w3_mag": round(w1 + float(rng.uniform(0.5, 2.5)), 3),
-                "w4_mag": round(w1 + float(rng.uniform(1.5, 4.5)), 3),
-            })
     return sources
+
+
+def crossmatch_coord_with_wise(
+    coord: SkyCoord,
+    radius_arcsec: float = 12.0,
+    preloaded_sources: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    wise_list = (
+        preloaded_sources
+        if preloaded_sources is not None
+        else query_wise_catalog(coord, radius_arcmin=max(0.5, radius_arcsec / 60.0 + 0.1))
+    )
+    matched: list[dict[str, Any]] = []
+    for w in wise_list:
+        cw = SkyCoord(ra=float(w["ra_deg"]) * u.deg, dec=float(w["dec_deg"]) * u.deg, frame="icrs")
+        sep = float(coord.separation(cw).arcsec)
+        if sep <= radius_arcsec:
+            matched.append({**w, "separation_arcsec": round(sep, 3)})
+    matched.sort(key=lambda item: float(item["separation_arcsec"]))
+    return matched[:6]
+
+
+def query_simbad_crossmatch(coord: SkyCoord, radius_arcsec: float = 12.0) -> dict[str, Any]:
+    """On-demand SIMBAD TAP cross-identification for a selected sky position (cached locally)."""
+    rad_deg = max(0.0005, min(radius_arcsec / 3600.0, 0.05))
+    cache_key = hashlib.sha256(f"simbad_v1_{coord.ra.deg:.5f}_{coord.dec.deg:.5f}_{radius_arcsec:.1f}".encode()).hexdigest()[:16]
+    cache_file = CACHE_DIR / f"simbad_{cache_key}.json"
+    if cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and "matches" in cached:
+                return cached
+        except Exception:
+            pass
+
+    adql = f"""
+    SELECT TOP 6
+        main_id, otype_txt, ra, dec,
+        DISTANCE(POINT('ICRS', ra, dec), POINT('ICRS', {coord.ra.deg:.6f}, {coord.dec.deg:.6f})) * 3600.0 AS sep_arcsec
+    FROM basic
+    WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {coord.ra.deg:.6f}, {coord.dec.deg:.6f}, {rad_deg:.6f}))
+    ORDER BY sep_arcsec ASC
+    """
+    matches: list[dict[str, Any]] = []
+    source_label = "unavailable"
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=True, trust_env=False) as client:
+            resp = client.get(
+                "https://simbad.harvard.edu/simbad/sim-tap/sync",
+                params={"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "json", "QUERY": adql},
+            )
+            if resp.status_code == 200:
+                source_label = "SIMBAD (Harvard TAP)"
+                payload = resp.json()
+                cols = [c["name"] for c in payload.get("metadata", [])]
+                idx = {c: i for i, c in enumerate(cols)}
+                for r in payload.get("data", []):
+                    main_id = _safe_str(r[idx["main_id"]], "")
+                    if not main_id:
+                        continue
+                    otype = _safe_str(r[idx["otype_txt"]], "") or None
+                    ra_v = _safe_float(r[idx["ra"]], None)
+                    dec_v = _safe_float(r[idx["dec"]], None)
+                    sep_v = _safe_float(r[idx["sep_arcsec"]], None)
+                    matches.append({
+                        "main_id": main_id,
+                        "object_type": otype,
+                        "ra_deg": round(ra_v, 6) if ra_v is not None else None,
+                        "dec_deg": round(dec_v, 6) if dec_v is not None else None,
+                        "separation_arcsec": round(sep_v, 3) if sep_v is not None else None,
+                    })
+    except Exception:
+        pass
+
+    ambiguous = len(matches) >= 2 and (
+        (matches[1].get("separation_arcsec") or 999.0) - (matches[0].get("separation_arcsec") or 0.0) <= 4.0
+    )
+    best = matches[0] if matches else None
+    result = {
+        "matched": bool(matches),
+        "ambiguous": ambiguous,
+        "main_id": best["main_id"] if best else None,
+        "object_type": best["object_type"] if best else None,
+        "separation_arcsec": best["separation_arcsec"] if best else None,
+        "matches": matches,
+        "source": source_label,
+    }
+    if source_label != "unavailable":
+        try:
+            cache_file.write_text(json.dumps(result), encoding="utf-8")
+        except Exception:
+            pass
+    return result
 
 
 def render_wise_aligned_layer(
@@ -999,6 +1235,8 @@ def render_wise_aligned_layer(
         )
         wise_fits = download_fits_cached(wise_fits_url)
         with fits.open(wise_fits, memmap=False) as hdul:
+            if hdul[0].header.get("SYNTHETIC", False):
+                return None
             w_data = np.asarray(hdul[0].data, dtype=np.float64)
             w_wcs = WCS(hdul[0].header)
         reproj, _ = reproject_interp((w_data, w_wcs), target_wcs, shape_out=target_shape)
@@ -1038,7 +1276,7 @@ def query_csa_neossat_cadc(coord: SkyCoord, radius_arcmin: float = 15.0) -> list
     """
     records: list[dict[str, Any]] = []
     try:
-        with httpx.Client(timeout=2.0, follow_redirects=True, trust_env=False) as client:
+        with httpx.Client(timeout=4.0, follow_redirects=True, trust_env=False) as client:
             resp = client.get(
                 "https://ws.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/argus/sync",
                 params={"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": adql},
@@ -1050,10 +1288,11 @@ def query_csa_neossat_cadc(coord: SkyCoord, radius_arcmin: float = 15.0) -> list
                     if len(cols) >= 3:
                         obs_id = cols[0].strip()
                         mjd = _safe_float(cols[2], 60000.0)
+                        mjd_val = float(mjd) if mjd is not None else 60000.0
                         records.append({
                             "observation_id": obs_id,
                             "instrument": cols[1].strip() or "NEOSSat",
-                            "date_iso": Time(mjd, format="mjd").isot,
+                            "date_iso": Time(mjd_val, format="mjd").isot,
                             "cadc_download_url": f"https://www.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/en/search/?Observation.observationID={obs_id}&Plane.dataProductType=image",
                         })
         if records:
@@ -1064,19 +1303,6 @@ def query_csa_neossat_cadc(coord: SkyCoord, radius_arcmin: float = 15.0) -> list
     except Exception:
         pass
 
-    if not records:
-        # Fallback reproducible NEOSSat tracking records
-        rng = np.random.default_rng(int(hashlib.md5(f"neossat_{coord.ra.deg:.4f}_{coord.dec.deg:.4f}".encode()).hexdigest()[:8], 16))
-        n_recs = int(rng.integers(1, 4))
-        for _ in range(n_recs):
-            obs_num = int(rng.integers(100000, 999999))
-            obs_id = f"NEOSSAT_{obs_num}"
-            records.append({
-                "observation_id": obs_id,
-                "instrument": "NEOSSat",
-                "date_iso": "2025-06-12T14:22:00",
-                "cadc_download_url": f"https://www.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/en/search/?Observation.observationID={obs_id}&Plane.dataProductType=image",
-            })
     return records
 
 

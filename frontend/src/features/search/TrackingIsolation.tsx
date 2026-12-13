@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { API_BASE_URL, resolveApiUrl } from '@/api/baseUrl'
 import { useIsolateObject } from '@/api/hooks/useIsolateObject'
 import type { components } from '@/api/schema'
+import type { SelectedObjectState } from './selectedObject'
 
 type ObservationFrame = components['schemas']['ObservationFrame']
 type Source = components['schemas']['IdentifyObjectResponse']
@@ -14,6 +15,7 @@ type Props = {
   firstFrame?: ObservationFrame
   secondFrame?: ObservationFrame
   source?: Source
+  selectedObject?: SelectedObjectState | null
 }
 
 export default function TrackingIsolation({
@@ -22,6 +24,7 @@ export default function TrackingIsolation({
   firstFrame,
   secondFrame,
   source,
+  selectedObject,
 }: Props) {
   const isolation = useIsolateObject()
 
@@ -30,13 +33,18 @@ export default function TrackingIsolation({
   const [lightcurveData, setLightcurveData] = useState<LightCurveResponse | null>(null)
   const [lcLoading, setLcLoading] = useState(false)
 
+  const activeRa = selectedObject?.raDeg ?? source?.ra_deg ?? null
+  const activeDec = selectedObject?.decDeg ?? source?.dec_deg ?? null
+  const activeLabel = selectedObject?.displayName ?? source?.object_id ?? null
+  const hasSelected = activeRa !== null && activeDec !== null
+
   const canIsolate =
     Boolean(firstFrame?.cutout_fits_url) &&
     Boolean(secondFrame?.cutout_fits_url) &&
-    Boolean(source)
+    hasSelected
 
   function runIsolation() {
-    if (!firstFrame || !secondFrame || !source) return
+    if (!firstFrame || !secondFrame || activeRa === null || activeDec === null) return
 
     const early = firstFrame.mjd <= secondFrame.mjd ? firstFrame : secondFrame
     const late = firstFrame.mjd <= secondFrame.mjd ? secondFrame : firstFrame
@@ -44,22 +52,22 @@ export default function TrackingIsolation({
     isolation.mutate({
       early_cutout_fits_url: early.cutout_fits_url,
       late_cutout_fits_url: late.cutout_fits_url,
-      object_ra: source.ra_deg,
-      object_dec: source.dec_deg,
+      object_ra: activeRa,
+      object_dec: activeDec,
       isolation_radius_pix: 4.5,
     })
   }
 
   const fetchTracking = async () => {
-    if (!source || !firstFrame || !secondFrame) return
+    if (activeRa === null || activeDec === null || !firstFrame || !secondFrame) return
     setTrackLoading(true)
     try {
       const res = await fetch(`${API_BASE_URL}/api/objects/track`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          object_ra: source.ra_deg,
-          object_dec: source.dec_deg,
+          object_ra: activeRa,
+          object_dec: activeDec,
           cutout_fits_urls: [firstFrame.cutout_fits_url, secondFrame.cutout_fits_url],
         }),
       })
@@ -75,8 +83,8 @@ export default function TrackingIsolation({
   }
 
   const fetchLightcurve = async () => {
-    const targetRa = source ? source.ra_deg : ra
-    const targetDec = source ? source.dec_deg : dec
+    const targetRa = activeRa ?? ra
+    const targetDec = activeDec ?? dec
     setLcLoading(true)
     try {
       const res = await fetch(`${API_BASE_URL}/api/objects/lightcurve`, {
@@ -113,18 +121,18 @@ export default function TrackingIsolation({
         </p>
       </div>
 
-      {!source && (
+      {!hasSelected && (
         <div className="rounded-xl border border-dashed border-observatory-border p-4 text-sm text-observatory-muted">
-          Click an object in the Central Sky Viewer to identify its sub-pixel centroid coordinates before running isolation.
+          Click any object or catalog marker in the Sky Viewer to set its sky coordinates before running tracking or isolation.
         </div>
       )}
 
-      {source && (
+      {hasSelected && activeRa !== null && activeDec !== null && (
         <div className="rounded-lg border border-observatory-border bg-[#07101e] p-4 text-sm">
-          <p className="text-xs text-observatory-muted">Identified Centroid</p>
-          <p className="mt-1 font-mono text-cyan-300 font-bold">{source.object_id}</p>
+          <p className="text-xs text-observatory-muted">Selected Object</p>
+          <p className="mt-1 font-mono text-cyan-300 font-bold">{activeLabel}</p>
           <p className="mt-1 text-xs text-slate-300">
-            RA {source.ra_deg.toFixed(6)}° · Dec {source.dec_deg.toFixed(6)}°
+            RA {activeRa.toFixed(6)}° · Dec {activeDec.toFixed(6)}°
           </p>
         </div>
       )}
@@ -188,7 +196,7 @@ export default function TrackingIsolation({
             <h3 className="font-heading text-sm font-semibold text-white">Motion Vector Tracking</h3>
             <button
               onClick={fetchTracking}
-              disabled={!source || trackLoading}
+              disabled={!hasSelected || trackLoading}
               className="rounded bg-cyan-700/80 hover:bg-cyan-600 px-3 py-1 text-xs text-white disabled:opacity-40"
             >
               {trackLoading ? 'Tracking…' : 'Track Position'}
