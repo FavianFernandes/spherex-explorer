@@ -8,6 +8,7 @@ type SpectrumCompareResponse = components["schemas"]["SpectrumCompareResponse"];
 type EpochSpectrumBundle = components["schemas"]["EpochSpectrumBundle"];
 
 interface PlotlyRenderer {
+  purge?: (root: HTMLElement) => void;
   react: (
     root: HTMLElement,
     data: Array<Record<string, unknown>>,
@@ -32,74 +33,49 @@ export interface SPHERExSpectralGraphProps {
 
 const LINE_COLORS = ["#38bdf8", "#f59e0b", "#10b981", "#a855f7", "#ec4899", "#06b6d4"];
 
-function extractChannelSeries(
-  ep: EpochSpectrumBundle | null | undefined,
-  unitMode: "mjy_sr" | "ujy",
-) {
-  if (!ep) {
-    return {
-      x: [] as number[],
-      y: [] as (number | null)[],
-      err: [] as (number | null)[],
-      reconX: [] as number[],
-      reconY: [] as (number | null)[],
-      customData: [] as Array<Array<string | number>>,
-      reconCustom: [] as Array<Array<string | number>>,
-      measuredCount: 0,
-    };
-  }
-  const useUjy = unitMode === "ujy";
-  const unitLabel = useUjy ? "µJy" : "MJy/sr";
-  const obsLabel = ep.observation_date || ep.start_date?.slice(0, 10) || ep.epoch_id;
+type UnitMode = "mjy_sr" | "ujy";
 
-  const x: number[] = [];
+function spectrumSeries(ep: EpochSpectrumBundle, unit: UnitMode, earlier?: EpochSpectrumBundle) {
+  const previous = new Map(earlier?.channels_102.map(ch => [ch.channel, ch]));
+  const samples = ep.channels_102.map(ch => {
+    const prev = previous.get(ch.channel);
+    const value = unit === "ujy" ? ch.flux_ujy : ch.flux;
+    const err = unit === "ujy" ? ch.flux_err_ujy : ch.flux_err;
+    const baseline = unit === "ujy" ? prev?.flux_ujy : prev?.flux;
+    const baselineErr = unit === "ujy" ? prev?.flux_err_ujy : prev?.flux_err;
+    if (!ch.directly_measured || value == null || !Number.isFinite(value)) return null;
+    if (!earlier) return { value, err };
+    if (!prev?.directly_measured || prev.wavelength_um !== ch.wavelength_um ||
+        baseline == null || !Number.isFinite(baseline)) return null;
+    return { value: value - baseline, err: err == null || baselineErr == null ? null : Math.hypot(err, baselineErr) };
+  });
+  return {
+    x: ep.channels_102.map(ch => ch.wavelength_um),
+    y: samples.map(point => point?.value ?? null),
+    errors: samples.map(point => point?.err ?? null),
+    count: samples.filter(Boolean).length,
+  };
+}
+
+// A separate dashed guide joins only the endpoints of internal gaps.
+// It never adds samples to the source arrays or to a difference calculation.
+function gapGuide(series: ReturnType<typeof spectrumSeries>, color: string, group: string) {
+  const x: (number | null)[] = [];
   const y: (number | null)[] = [];
-  const err: (number | null)[] = [];
-  const reconX: number[] = [];
-  const reconY: (number | null)[] = [];
-  const customData: Array<Array<string | number>> = [];
-  const reconCustom: Array<Array<string | number>> = [];
-  let measuredCount = 0;
-
-  for (const ch of ep.channels_102) {
-    const lam = Number(ch.wavelength_um);
-    const isDirect = Boolean(ch.directly_measured);
-    const val = isDirect ? (useUjy ? ch.flux_ujy : ch.flux) : null;
-    const valErr = isDirect ? (useUjy ? ch.flux_err_ujy : ch.flux_err) : null;
-
-    x.push(lam);
-    if (isDirect && val !== null && val !== undefined && Number.isFinite(Number(val))) {
-      measuredCount += 1;
-      y.push(Number(val));
-      err.push(valErr !== null && valErr !== undefined && Number.isFinite(Number(valErr)) ? Number(valErr) : 0);
-      customData.push([
-        ep.epoch_id,
-        obsLabel,
-        ch.detector,
-        valErr !== null && valErr !== undefined ? `± ${Number(valErr).toFixed(useUjy ? 1 : 4)} ${unitLabel}` : "N/A",
-        `Directly measured (${ch.n_exposures} exp)`,
-      ]);
-    } else {
-      y.push(null);
-      err.push(null);
-      customData.push([ep.epoch_id, obsLabel, ch.detector, "—", "Unmeasured gap"]);
+  let last = -1;
+  series.y.forEach((value, i) => {
+    if (value == null) return;
+    if (last >= 0 && i > last + 1) {
+      x.push(series.x[last], series.x[i], null);
+      y.push(series.y[last], value, null);
     }
-
-    const rVal = useUjy ? ch.reconstructed_flux_ujy : ch.reconstructed_flux;
-    reconX.push(lam);
-    if (ch.reconstructed && rVal !== null && rVal !== undefined && Number.isFinite(Number(rVal))) {
-      reconY.push(Number(rVal));
-      reconCustom.push([ep.epoch_id, obsLabel, ch.detector, "N/A", "Model-assisted interpolation (NOT directly measured)"]);
-    } else if (isDirect && val !== null && val !== undefined) {
-      reconY.push(Number(val));
-      reconCustom.push([ep.epoch_id, obsLabel, ch.detector, "Anchor", "Directly measured anchor"]);
-    } else {
-      reconY.push(null);
-      reconCustom.push([ep.epoch_id, obsLabel, ch.detector, "—", "Gap"]);
-    }
-  }
-
-  return { x, y, err, reconX, reconY, customData, reconCustom, measuredCount };
+    last = i;
+  });
+  return x.length ? [{
+    x, y, type: "scatter", mode: "lines", connectgaps: false, hoverinfo: "skip",
+    name: "Interpolated guide", legendgroup: group, showlegend: false,
+    line: { color, width: 1.8, dash: "dash" },
+  }] : [];
 }
 
 export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
@@ -118,8 +94,9 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
   const decNum = Number(dec);
   const hasCoords = Number.isFinite(raNum) && Number.isFinite(decNum);
 
-  const [fluxUnitMode, setFluxUnitMode] = useState<"mjy_sr" | "ujy">("ujy");
-  const [includeRecon, setIncludeRecon] = useState<boolean>(false);
+  const [fluxUnitMode, setFluxUnitMode] = useState<UnitMode>("mjy_sr");
+  const [showGuide, setShowGuide] = useState(true);
+  const [showErrors, setShowErrors] = useState(false);
 
   const selectionKey = hasCoords
     ? `${raNum.toFixed(6)}|${decNum.toFixed(6)}|${objectId ?? ""}|${pmraMasYr ?? ""}|${pmdecMasYr ?? ""}`
@@ -156,12 +133,12 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
       pmraMasYr ?? null,
       pmdecMasYr ?? null,
       refEpoch ?? null,
-      includeRecon,
       fluxUnitMode,
       baseUrl,
     ],
     enabled: hasCoords,
     staleTime: 60_000,
+    retry: false,
     queryFn: async ({ signal }) => {
       const res = await fetch(`${baseUrl}/api/spectra/compare`, {
         method: "POST",
@@ -174,7 +151,8 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
           pmra_mas_yr: pmraMasYr ?? null,
           pmdec_mas_yr: pmdecMasYr ?? null,
           ref_epoch: refEpoch ?? null,
-          include_model_reconstruction: includeRecon,
+          include_model_reconstruction: false,
+          use_demo_fixture: false,
           flux_unit_mode: fluxUnitMode,
           max_exposures_per_epoch: 24,
         }),
@@ -194,7 +172,7 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
       : availEpochs[0] ?? "";
   const comparedEpochs = useMemo(
     () =>
-      epochUI.key === selectionKey && epochUI.comparedEpochs.length > 0
+      epochUI.key === selectionKey
         ? epochUI.comparedEpochs.filter((e) => availEpochs.includes(e))
         : availEpochs,
     [epochUI.key, epochUI.comparedEpochs, selectionKey, availEpochs],
@@ -238,292 +216,81 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
 
   const objectDisplayLabel =
     targetName || data?.object_id || objectId || `SPX-${raNum.toFixed(5)}${decNum >= 0 ? "+" : ""}${decNum.toFixed(5)}`;
-  const activeUnitLabel = fluxUnitMode === "ujy" ? "µJy (aperture flux)" : "MJy/sr (surface brightness)";
+  const activeUnitLabel = fluxUnitMode === "ujy" ? "Flux (µJy)" : "Surface brightness (MJy/sr)";
 
-  // Compute summary metadata across currently loaded data
   const summaryStats = useMemo(() => {
     if (!data) return null;
-    let minLam = Infinity;
-    let maxLam = -Infinity;
-    const directChannels = new Set<number>();
-    let totalRaw = 0;
-    for (const ep of data.epoch_spectra) {
-      totalRaw += ep.n_observations_used ?? ep.raw_points.length;
-      for (const ch of ep.channels_102) {
-        if (ch.directly_measured) {
-          directChannels.add(ch.channel);
-          minLam = Math.min(minLam, Number(ch.wavelength_um));
-          maxLam = Math.max(maxLam, Number(ch.wavelength_um));
-        }
-      }
-    }
-    return {
-      nMeasuredChannels: directChannels.size,
-      totalRawObs: totalRaw,
-      waveRange:
-        Number.isFinite(minLam) && Number.isFinite(maxLam)
-          ? `${minLam.toFixed(3)} – ${maxLam.toFixed(3)} µm`
-          : "None measured",
-    };
+    const channels = data.epoch_spectra.flatMap(ep => ep.channels_102.filter(ch => ch.directly_measured));
+    return { nMeasuredChannels: new Set(channels.map(ch => ch.channel)).size };
   }, [data]);
 
   const [viewMode, setViewMode] = useState<"interactive" | "publication">("interactive");
 
-  // Plotly Graph 1: Individual Spectrum
-  useEffect(() => {
-    if (viewMode !== "interactive" || !singleChartRef.current || !data) return;
-    const ep = epochMap[selectedSingleEpoch] || data.epoch_spectra?.[0];
-    if (!ep) return;
-    const s = extractChannelSeries(ep, fluxUnitMode);
-
-    const traces: Array<Record<string, unknown>> = [
-      {
-        x: s.x,
-        y: s.y,
-        customdata: s.customData,
-        error_y: {
-          type: "data",
-          array: s.err,
-          visible: true,
-          color: "#7dd3fc",
-          thickness: 1.2,
-          width: 3,
-        },
-        type: "scatter",
-        mode: "lines+markers",
-        connectgaps: false,
-        name: `${ep.epoch_id} (${ep.observation_date ?? ""}) [${s.measuredCount}/102 measured]`,
-        line: { color: "#38bdf8", width: 2 },
-        marker: { size: 6, color: "#38bdf8", symbol: "circle" },
-        hovertemplate:
-          `<b>${objectDisplayLabel}</b><br>` +
-          `Epoch: %{customdata[0]} (%{customdata[1]}) · %{customdata[2]}<br>` +
-          `λ: %{x:.4f} µm<br>` +
-          `Flux: %{y:.4f} ${fluxUnitMode === "ujy" ? "µJy" : "MJy/sr"} (%{customdata[3]})<br>` +
-          `<i>%{customdata[4]}</i><extra></extra>`,
-      },
-    ];
-
-    if (includeRecon && ep.channels_102.some((c) => c.reconstructed)) {
-      traces.push({
-        x: s.reconX,
-        y: s.reconY,
-        customdata: s.reconCustom,
-        type: "scatter",
-        mode: "lines+markers",
-        connectgaps: false,
-        name: `${ep.epoch_id} model-assisted interpolation (not measured)`,
-        line: { color: "#94a3b8", width: 1.3, dash: "dot" },
-        marker: { size: 5, color: "#94a3b8", symbol: "diamond-open" },
-        hovertemplate:
-          `<b>${objectDisplayLabel}</b><br>` +
-          `Epoch: %{customdata[0]} · %{customdata[2]}<br>` +
-          `λ: %{x:.4f} µm · Value: %{y:.4f}<br>` +
-          `<i>%{customdata[4]}</i><extra></extra>`,
-      });
-    }
-
-    plotlyApi.react(
-      singleChartRef.current,
-      traces,
-      {
-        title: {
-          text: `Graph 1: Individual Spectrum · ${ep.epoch_id} (${s.measuredCount} of 102 channels directly measured)`,
-          font: { color: "#f8fafc", size: 13 },
-        },
-        paper_bgcolor: "#0f172a",
-        plot_bgcolor: "#0f172a",
-        margin: { t: 44, r: 24, b: 48, l: 68 },
-        xaxis: { title: "Wavelength (µm)", color: "#cbd5e1", gridcolor: "#1e293b", range: [0.72, 5.05] },
-        yaxis: { title: activeUnitLabel, color: "#cbd5e1", gridcolor: "#1e293b" },
-        legend: { font: { color: "#e2e8f0" }, orientation: "h", y: -0.22 },
-      },
-      { responsive: true, displaylogo: false },
-    );
-  }, [viewMode, data, epochMap, selectedSingleEpoch, fluxUnitMode, includeRecon, objectDisplayLabel, activeUnitLabel]);
-
-  // Plotly Graph 2: Multi-Epoch Spectral Comparison
-  useEffect(() => {
-    if (viewMode !== "interactive" || !compareChartRef.current || !data) return;
-    const traces = comparedEpochs
-      .filter((eid) => !hiddenEpochs[eid] && epochMap[eid])
-      .map((eid, idx) => {
-        const ep = epochMap[eid];
-        const s = extractChannelSeries(ep, fluxUnitMode);
-        const color = LINE_COLORS[idx % LINE_COLORS.length];
-        return {
-          x: s.x,
-          y: s.y,
-          customdata: s.customData,
-          error_y: {
-            type: "data",
-            array: s.err,
-            visible: true,
-            color,
-            thickness: 1,
-            width: 2,
-          },
-          type: "scatter",
-          mode: "lines+markers",
-          connectgaps: false,
-          name: `${ep.epoch_id} (${ep.observation_date ?? ""}) [${s.measuredCount}/102]`,
-          line: { color, width: 2 },
-          marker: { size: 5, color },
-          hovertemplate:
-            `<b>${objectDisplayLabel}</b><br>` +
-            `Epoch: %{customdata[0]} (%{customdata[1]}) · %{customdata[2]}<br>` +
-            `λ: %{x:.4f} µm<br>` +
-            `Flux: %{y:.4f} ${fluxUnitMode === "ujy" ? "µJy" : "MJy/sr"} (%{customdata[3]})<br>` +
-            `<i>%{customdata[4]}</i><extra></extra>`,
-        };
-      });
-
-    plotlyApi.react(
-      compareChartRef.current,
-      traces,
-      {
-        title: {
-          text: `Graph 2: Multi-Epoch Spectral Comparison (${traces.length} Periods)`,
-          font: { color: "#f8fafc", size: 13 },
-        },
-        paper_bgcolor: "#0f172a",
-        plot_bgcolor: "#0f172a",
-        margin: { t: 44, r: 24, b: 48, l: 68 },
-        xaxis: { title: "Wavelength (µm)", color: "#cbd5e1", gridcolor: "#1e293b", range: [0.72, 5.05] },
-        yaxis: { title: activeUnitLabel, color: "#cbd5e1", gridcolor: "#1e293b" },
-        legend: { font: { color: "#e2e8f0" }, orientation: "h", y: -0.22 },
-      },
-      { responsive: true, displaylogo: false },
-    );
-  }, [viewMode, data, epochMap, comparedEpochs, hiddenEpochs, fluxUnitMode, objectDisplayLabel, activeUnitLabel]);
-
-  // Plotly Graph 3: Difference Spectrum (Delta F = Later - Earlier over comparable directly measured channels only)
-  const comparableCount = useMemo(() => {
-    if (!data) return 0;
-    const earlyEp = epochMap[diffEarlyEpoch] || data.earlier_epoch;
-    const lateEp = epochMap[diffLateEpoch] || data.later_epoch;
-    if (!earlyEp || !lateEp) return 0;
-    let cnt = 0;
-    const len = Math.min(earlyEp.channels_102.length, lateEp.channels_102.length);
-    for (let i = 0; i < len; i++) {
-      const cE = earlyEp.channels_102[i];
-      const cL = lateEp.channels_102[i];
-      if (cE.directly_measured && cL.directly_measured && cE.flux != null && cL.flux != null) {
-        cnt += 1;
-      }
-    }
-    return cnt;
-  }, [data, epochMap, diffEarlyEpoch, diffLateEpoch]);
+  const singleEp = epochMap[selectedSingleEpoch];
+  const earlyEp = epochMap[diffEarlyEpoch];
+  const lateEp = epochMap[diffLateEpoch];
+  const singleSeries = useMemo(() => singleEp && spectrumSeries(singleEp, fluxUnitMode), [singleEp, fluxUnitMode]);
+  const singleDirectCount = singleSeries?.count ?? 0;
+  const comparison = useMemo(() => comparedEpochs.flatMap(eid => {
+    const ep = epochMap[eid];
+    if (!ep || hiddenEpochs[eid]) return [];
+    const series = spectrumSeries(ep, fluxUnitMode);
+    return series.count ? [{ ep, series }] : [];
+  }), [comparedEpochs, hiddenEpochs, epochMap, fluxUnitMode]);
+  const difference = useMemo(() => {
+    if (!earlyEp || !lateEp || availEpochs.indexOf(diffLateEpoch) <= availEpochs.indexOf(diffEarlyEpoch)) return null;
+    return spectrumSeries(lateEp, fluxUnitMode, earlyEp);
+  }, [earlyEp, lateEp, availEpochs, diffEarlyEpoch, diffLateEpoch, fluxUnitMode]);
 
   useEffect(() => {
-    if (viewMode !== "interactive" || !diffChartRef.current || !data) return;
-    const earlyEp = epochMap[diffEarlyEpoch] || data.earlier_epoch;
-    const lateEp = epochMap[diffLateEpoch] || data.later_epoch;
-    if (!earlyEp || !lateEp) return;
-
-    const useUjy = fluxUnitMode === "ujy";
-    const unitShort = useUjy ? "µJy" : "MJy/sr";
-    const diffX: number[] = [];
-    const diffY: (number | null)[] = [];
-    const diffErr: (number | null)[] = [];
-    const custom: Array<Array<string | number>> = [];
-
-    const len = Math.min(earlyEp.channels_102.length, lateEp.channels_102.length);
-    for (let i = 0; i < len; i++) {
-      const cE = earlyEp.channels_102[i];
-      const cL = lateEp.channels_102[i];
-      const vE = useUjy ? cE.flux_ujy : cE.flux;
-      const vL = useUjy ? cL.flux_ujy : cL.flux;
-      const eE = useUjy ? cE.flux_err_ujy : cE.flux_err;
-      const eL = useUjy ? cL.flux_err_ujy : cL.flux_err;
-      diffX.push(Number(cE.wavelength_um));
-      if (
-        cE.directly_measured &&
-        cL.directly_measured &&
-        vE != null &&
-        vL != null &&
-        Number.isFinite(Number(vE)) &&
-        Number.isFinite(Number(vL))
-      ) {
-        const df = Number(vL) - Number(vE);
-        const de = Math.hypot(Number(eE ?? 0), Number(eL ?? 0));
-        diffY.push(Number(df.toFixed(useUjy ? 3 : 5)));
-        diffErr.push(Number(de.toFixed(useUjy ? 3 : 5)));
-        custom.push([
-          `${lateEp.epoch_id} − ${earlyEp.epoch_id}`,
-          cE.detector,
-          `± ${de.toFixed(useUjy ? 1 : 4)} ${unitShort}`,
-          "Comparable directly measured channels",
-        ]);
-      } else {
-        diffY.push(null);
-        diffErr.push(null);
-        custom.push([`${lateEp.epoch_id} − ${earlyEp.epoch_id}`, cE.detector, "—", "Not comparable"]);
-      }
+    if (viewMode !== "interactive" || !data || data.insufficient_coverage) return;
+    const unit = fluxUnitMode === "ujy" ? "µJy" : "MJy/sr";
+    const origin = /synthetic|demo/i.test(data.data_origin ?? "") ? data.data_origin : "Measured";
+    const roots: HTMLElement[] = [];
+    function traces(series: ReturnType<typeof spectrumSeries>, name: string, color: string, size = 5) {
+      return [{
+        x: series.x, y: series.y, customdata: series.errors.map(v => v == null ? "" : " ± " + v.toFixed(4)),
+        error_y: { type: "data", array: series.errors, visible: showErrors, color, thickness: 1, width: 2 },
+        type: "scatter", mode: "lines+markers", connectgaps: false, name, legendgroup: name,
+        line: { color, width: 2 }, marker: { size, color },
+        hovertemplate: `<b>${objectDisplayLabel}</b><br>${name}<br>λ: %{x:.4f} µm<br>%{y:.4f}%{customdata} ${unit}<br>${origin}<extra></extra>`,
+      }, ...(showGuide ? gapGuide(series, color, name) : [])];
     }
-
-    plotlyApi.react(
-      diffChartRef.current,
-      [
-        {
-          x: diffX,
-          y: diffY,
-          customdata: custom,
-          error_y: {
-            type: "data",
-            array: diffErr,
-            visible: true,
-            color: "#94a3b8",
-            thickness: 1.1,
-            width: 3,
-          },
-          type: "scatter",
-          mode: "lines+markers",
-          connectgaps: false,
-          name: `${lateEp.epoch_id} − ${earlyEp.epoch_id}`,
-          line: { color: "#10b981", width: 2 },
-          marker: {
-            size: 6,
-            color: diffY.map((v) => (v == null ? "#64748b" : v >= 0 ? "#ef4444" : "#38bdf8")),
-          },
-          hovertemplate:
-            `<b>${objectDisplayLabel}</b><br>` +
-            `%{customdata[0]} · %{customdata[1]}<br>` +
-            `λ: %{x:.4f} µm<br>` +
-            `ΔF: %{y:+.4f} ${unitShort} (%{customdata[2]})<br>` +
-            `<i>%{customdata[3]}</i><extra></extra>`,
-        },
-      ],
-      {
-        title: {
-          text: `Graph 3: Difference Spectrum (${lateEp.epoch_id} minus ${earlyEp.epoch_id}) · ${comparableCount} comparable channels`,
-          font: { color: "#f8fafc", size: 13 },
-        },
-        paper_bgcolor: "#0f172a",
-        plot_bgcolor: "#0f172a",
-        margin: { t: 44, r: 24, b: 48, l: 68 },
-        xaxis: { title: "Wavelength (µm)", color: "#cbd5e1", gridcolor: "#1e293b", range: [0.72, 5.05] },
-        yaxis: {
-          title: `Δ Flux (${unitShort})`,
-          color: "#cbd5e1",
-          gridcolor: "#1e293b",
-          zeroline: true,
-          zerolinecolor: "#64748b",
-        },
-        legend: { font: { color: "#e2e8f0" } },
-      },
-      { responsive: true, displaylogo: false },
-    );
-  }, [viewMode, data, epochMap, diffEarlyEpoch, diffLateEpoch, fluxUnitMode, objectDisplayLabel, comparableCount]);
+    function draw(root: HTMLDivElement | null, lines: Array<Record<string, unknown>>, title: string, multi = false, delta = false) {
+      if (!root) return;
+      roots.push(root);
+      const axis = { color: "#cbd5e1", gridcolor: "#1e293b", automargin: true };
+      plotlyApi.react(root, lines, {
+        title: { text: title, font: { color: "#f8fafc", size: 13 } },
+        paper_bgcolor: "#0f172a", plot_bgcolor: "#0f172a",
+        margin: { t: 46, r: 20, b: 44, l: 64 },
+        xaxis: { ...axis, title: { text: "Wavelength (µm)" }, range: [0.72, 5.05] },
+        yaxis: { ...axis, title: { text: delta ? "Δ " + activeUnitLabel : activeUnitLabel }, zeroline: delta, zerolinecolor: "#64748b" },
+        showlegend: multi, legend: { font: { color: "#e2e8f0", size: 11 }, orientation: "h", y: -0.28 },
+      }, { responsive: true, displaylogo: false });
+    }
+    if (singleSeries?.count) {
+      draw(singleChartRef.current, traces(singleSeries, selectedSingleEpoch, LINE_COLORS[0]),
+        `Graph 1: Individual Spectrum · ${selectedSingleEpoch}`);
+    }
+    if (comparison.length) {
+      draw(compareChartRef.current, comparison.flatMap(({ ep, series }) =>
+        traces(series, ep.epoch_id, LINE_COLORS[availEpochs.indexOf(ep.epoch_id) % LINE_COLORS.length], 4)),
+        "Graph 2: Multi-Epoch Spectral Comparison", true);
+    }
+    if (difference?.count) {
+      const pair = `${diffLateEpoch} − ${diffEarlyEpoch}`;
+      draw(diffChartRef.current, traces(difference, pair, "#10b981"), `Graph 3: Difference Spectrum · ${pair}`, false, true);
+    }
+    return () => { for (const root of roots) plotlyApi.purge?.(root); };
+  }, [viewMode, data, fluxUnitMode, activeUnitLabel, objectDisplayLabel, singleSeries, selectedSingleEpoch,
+      comparison, availEpochs, difference, diffEarlyEpoch, diffLateEpoch, showErrors, showGuide]);
 
   const resolveUrl = (url?: string | null) => {
     if (!url) return "";
     if (url.startsWith("http://") || url.startsWith("https://")) return url;
     return `${baseUrl}${url.startsWith("/") ? "" : "/"}${url}`;
   };
-
-  const singleEp = epochMap[selectedSingleEpoch] || data?.epoch_spectra?.[0];
-  const singleDirectCount = singleEp?.directly_measured_count ?? (singleEp ? extractChannelSeries(singleEp, fluxUnitMode).measuredCount : 0);
 
   return (
     <div className="rounded-2xl border border-observatory-border bg-[#0b1020] p-4 sm:p-5 text-slate-200 space-y-4">
@@ -543,7 +310,7 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
             )}
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
-            Direct aperture spectrophotometry across SPHEREx LVF detectors (0.75 – 5.00 µm). Missing channels remain gaps.
+            Brightness by infrared wavelength · 0.75 to 5.00 µm
           </p>
         </div>
 
@@ -612,40 +379,12 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
 
       {data && summaryStats && !isPending && (
         <>
-          {/* Compact Source & Provenance Summary Banner */}
-          <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 rounded-xl border border-slate-800 bg-[#0f172a] p-3 text-[11px]">
-            <div>
-              <p className="text-slate-400">Selected Object</p>
-              <p className="font-mono font-semibold text-white truncate" title={objectDisplayLabel}>
-                {objectDisplayLabel}
-              </p>
-            </div>
-            <div>
-              <p className="text-slate-400">Coordinates (ICRS)</p>
-              <p className="font-mono text-cyan-300">
-                {data.ra_deg.toFixed(5)}°, {data.dec_deg.toFixed(5)}°
-              </p>
-            </div>
-            <div>
-              <p className="text-slate-400">Measured Coverage</p>
-              <p className="font-mono font-semibold text-emerald-300">
-                {singleDirectCount} of 102 (epoch) · {summaryStats.nMeasuredChannels} unique
-              </p>
-            </div>
-            <div>
-              <p className="text-slate-400">Wavelength Span</p>
-              <p className="font-mono text-white">{summaryStats.waveRange}</p>
-            </div>
-            <div>
-              <p className="text-slate-400">Data Origin</p>
-              <p className={`font-medium truncate ${data.data_origin?.includes("Synthetic") ? "text-amber-300" : "text-slate-200"}`} title={data.data_origin}>
-                {data.data_origin}
-              </p>
-            </div>
-            <div>
-              <p className="text-slate-400">Units</p>
-              <p className="font-mono text-slate-200">{activeUnitLabel}</p>
-            </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
+            <span className="font-mono text-cyan-300">RA {data.ra_deg.toFixed(6)}° · Dec {data.dec_deg.toFixed(6)}°</span>
+            <span>{singleDirectCount} of 102 (epoch) · {summaryStats.nMeasuredChannels} unique channels</span>
+            <span className={/synthetic|demo/i.test(data.data_origin ?? "") ? "text-amber-300 font-semibold" : "text-slate-400"}>
+              {data.data_origin}
+            </span>
           </div>
 
           {data.insufficient_coverage && (
@@ -658,7 +397,7 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0f172a] px-3 py-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-1.5">
-                <span className="text-slate-400">Period:</span>
+                <span className="text-slate-400">Single Epoch:</span>
                 <select
                   value={selectedSingleEpoch}
                   onChange={(e) => updateEpochUI({ singleEpoch: e.target.value })}
@@ -673,7 +412,7 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
               </label>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-slate-400">Compare:</span>
+                <span className="text-slate-400">Compare Epochs:</span>
                 {comparedEpochs.map((eid) => (
                   <span
                     key={eid}
@@ -718,7 +457,7 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5">
-                <span className="text-slate-400">Delta:</span>
+                <span className="text-slate-400">Difference Pair:</span>
                 <select
                   value={diffLateEpoch}
                   onChange={(e) => updateEpochUI({ diffLateEpoch: e.target.value })}
@@ -744,17 +483,21 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
             <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
-                checked={includeRecon}
-                onChange={(e) => setIncludeRecon(e.target.checked)}
+                checked={showGuide}
+                onChange={(e) => setShowGuide(e.target.checked)}
               />
-              Model-assisted interpolation (not directly measured)
+              Dashed lines: interpolation only
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={showErrors} onChange={(e) => setShowErrors(e.target.checked)} />
+              Error bars
             </label>
           </div>
 
-          {viewMode === "publication" ? (
+          {data.insufficient_coverage ? null : viewMode === "publication" ? (
             <div className="rounded-lg border border-slate-800 bg-[#0f172a] p-4 text-center space-y-3">
               <p className="text-xs text-slate-400">
-                Publication-grade SPHEREx plot of directly measured channels (no interpolated curve filling):
+                All epochs, without interpolation. The difference uses the first and last epochs when available.
               </p>
               <img
                 src={resolveUrl(data.spectrum_png_url)}
@@ -771,27 +514,21 @@ export const SPHERExSpectralGraph: React.FC<SPHERExSpectralGraphProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="rounded-xl border border-slate-800 bg-[#0f172a] p-3 space-y-2">
-                <p className="text-xs text-slate-300">
-                  <strong>Graph 1 — Individual Spectrum:</strong> Shows how bright the selected object is at different infrared wavelengths during the selected observation period.
+              {singleDirectCount ? (
+                <div ref={singleChartRef} className="rounded-xl overflow-hidden" style={{ width: "100%", height: 280 }} />
+              ) : <p className="text-sm text-slate-300">Individual spectrum: no usable samples for this epoch.</p>}
+              {comparison.length ? (
+                <div ref={compareChartRef} className="rounded-xl overflow-hidden" style={{ width: "100%", height: 280 }} />
+              ) : <p className="text-sm text-slate-300">Comparison: select an epoch with available samples.</p>}
+              {difference?.count ? (
+                <div ref={diffChartRef} className="rounded-xl overflow-hidden" style={{ width: "100%", height: 260 }} />
+              ) : (
+                <p className="rounded-xl bg-[#0f172a] p-4 text-sm text-slate-300">
+                  Difference spectrum: {!difference
+                    ? "choose two different epochs in chronological order."
+                    : "these epochs have no shared measured wavelengths. Try another pair."}
                 </p>
-                <div ref={singleChartRef} style={{ width: "100%", height: 290 }} />
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-[#0f172a] p-3 space-y-2">
-                <p className="text-xs text-slate-300">
-                  <strong>Graph 2 — Multi-Epoch Spectral Comparison:</strong> Compares the infrared spectrum of the same selected object across different observation periods.
-                </p>
-                <div ref={compareChartRef} style={{ width: "100%", height: 290 }} />
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-[#0f172a] p-3 space-y-2">
-                <p className="text-xs text-slate-300">
-                  <strong>Graph 3 — Difference Spectrum:</strong> Shows how the selected object&apos;s brightness changed at comparable wavelengths between two observation periods ({" "}
-                  <code>ΔF = Later − Earlier</code>).
-                </p>
-                <div ref={diffChartRef} style={{ width: "100%", height: 270 }} />
-              </div>
+              )}
             </div>
           )}
         </>

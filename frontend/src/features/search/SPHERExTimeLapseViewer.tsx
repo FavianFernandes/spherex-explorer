@@ -142,6 +142,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
 
   // Build deterministic marks list only when marks exist or when isolated mode is active
   const manualMarksPayload = useMemo(() => {
+    if (!activeIsoFlag) return null;
     const entries = Object.values(marksByObsId);
     if (entries.length === 0) return null;
     return entries
@@ -153,7 +154,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
         dec_deg: m.decDeg ?? null,
         skipped: m.skipped,
       }));
-  }, [marksByObsId]);
+  }, [marksByObsId, activeIsoFlag]);
 
   const marksSignature = useMemo(() => {
     if (!activeIsoFlag || !manualMarksPayload) return "";
@@ -164,8 +165,9 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
     ? `${selectedObject.pmraMasYr ?? ""}|${selectedObject.pmdecMasYr ?? ""}|${selectedObject.refEpoch ?? ""}`
     : "";
 
+  const requestRadius = activeIsoFlag ? isolationRadiusPix : 5;
   const requestKey = hasCoords
-    ? `${ra}|${dec}|${fovArcmin}|${detector}|${alignmentMode}|${samplingMode}|${activeIsoFlag}|${isolationRadiusPix}|${playbackSpeed}|${loop}|${targetName ?? ""}|${pmKey}|${marksSignature}|${baseUrl}`
+    ? `${ra}|${dec}|${fovArcmin}|${detector}|${alignmentMode}|${samplingMode}|${activeIsoFlag}|${requestRadius}|${playbackSpeed}|${loop}|${targetName ?? ""}|${pmKey}|${marksSignature}|${baseUrl}`
     : "";
 
   const [fetchState, setFetchState] = useState<{
@@ -222,7 +224,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
         alignment_mode: alignmentMode,
         sampling_mode: samplingMode,
         isolate_moving_object: activeIsoFlag,
-        isolation_radius_pix: isolationRadiusPix,
+        isolation_radius_pix: requestRadius,
         manual_marks: activeIsoFlag && manualMarksPayload ? manualMarksPayload : null,
         pmra_mas_yr: selectedObject?.pmraMasYr ?? null,
         pmdec_mas_yr: selectedObject?.pmdecMasYr ?? null,
@@ -240,6 +242,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
         return res.json() as Promise<TimeLapseResponse>;
       })
       .then(async (payload) => {
+        if (controller.signal.aborted) return;
         setIsPlaying(false);
         setCurrentIndex(0);
         if (!payload.isolate_moving_object) {
@@ -284,7 +287,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
     alignmentMode,
     samplingMode,
     activeIsoFlag,
-    isolationRadiusPix,
+    requestRadius,
     playbackSpeed,
     loop,
     targetName,
@@ -341,19 +344,9 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
     if (!data || !currentFrame) return null;
     const ny = data.shape_ny_nx[0];
     const nx = data.shape_ny_nx[1];
-    const currentMark = marksByObsId[currentFrame.obs_id];
-    const centerRa =
-      alignmentMode === "follow_object"
-        ? (currentMark && !currentMark.skipped && currentMark.raDeg !== undefined
-            ? currentMark.raDeg
-            : currentFrame.object_ra_deg)
-        : data.query_ra_deg;
-    const centerDec =
-      alignmentMode === "follow_object"
-        ? (currentMark && !currentMark.skipped && currentMark.decDeg !== undefined
-            ? currentMark.decDeg
-            : currentFrame.object_dec_deg)
-        : data.query_dec_deg;
+    // Project against the actual rendered frame. A click does not recenter its pixels.
+    const centerRa = alignmentMode === "follow_object" ? currentFrame.object_ra_deg : data.query_ra_deg;
+    const centerDec = alignmentMode === "follow_object" ? currentFrame.object_dec_deg : data.query_dec_deg;
     return {
       centerRaDeg: centerRa,
       centerDecDeg: centerDec,
@@ -361,7 +354,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
       ny,
       pixelScaleArcsec: data.pixel_scale_arcsec || 6.15,
     };
-  }, [data, currentFrame, alignmentMode, marksByObsId]);
+  }, [data, currentFrame, alignmentMode]);
 
   const handleToggleMarkMode = () => {
     setMarkError(null);
@@ -479,7 +472,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
   const handleIsolateClick = () => {
     setMarkError(null);
     const nonSkippedCount = Object.values(marksByObsId).filter((m) => !m.skipped && m.raDeg !== undefined).length;
-    if (Object.keys(marksByObsId).length > 0 && nonSkippedCount === 0) {
+    if (nonSkippedCount === 0 && (markMode || Object.keys(marksByObsId).length > 0)) {
       setMarkError("Mark at least 1 frame (not skipped) before isolating the object.");
       return;
     }
@@ -729,7 +722,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
               color: markMode ? "#0b1020" : "#f8fafc",
             }}
           >
-            {markMode ? "Marking Active (Click Object Center)" : "Mark Object"}
+            {markMode ? "Marking: click the source" : "Mark Object"}
           </button>
 
           <button
@@ -779,7 +772,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
               opacity: Object.keys(marksByObsId).length === 0 ? 0.45 : 1,
             }}
           >
-            Clear All Marks
+            Clear marks
           </button>
 
           <label style={{ display: "flex", alignItems: "center", gap: "4px", color: "#cbd5e1", marginLeft: "4px" }}>
@@ -788,7 +781,7 @@ export const SPHERExTimeLapseViewer: React.FC<SPHERExTimeLapseViewerProps> = ({
               checked={boundedSnap}
               onChange={(e) => setBoundedSnap(e.target.checked)}
             />
-            Bounded Centroid Snap
+            Snap to nearby peak
           </label>
         </div>
 

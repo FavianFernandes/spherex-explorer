@@ -25,6 +25,7 @@ import ImageStacking from './ImageStacking'
 import SPHERExSpectralGraph from './SPHERExSpectralGraph'
 import SPHERExTimeLapseViewer from './SPHERExTimeLapseViewer'
 import ShareControls from './ShareControls'
+import { pixelToWorldTan } from './tanWcs'
 import { parseDeclination, parseRightAscension } from './parseCoordinates'
 
 type DifferenceCandidate = components['schemas']['DifferenceCandidate']
@@ -48,6 +49,14 @@ function resolveTabFromParams(params: URLSearchParams): string {
   if (view === 'spectra' || view === 'analysis') return 'analysis'
   if (view === 'overlays') return 'overlays'
   return 'explore'
+}
+
+// Overlay positions and image clicks are already at the exposure date, not Gaia's reference year.
+function observationEpoch(date?: string): number | null {
+  if (!date) return null
+  const utc = /(?:Z|[+-]\d\d:\d\d)$/i.test(date) || !date.includes('T') ? date : date + 'Z'
+  const time = Date.parse(utc)
+  return Number.isFinite(time) ? 2000 + (time - Date.UTC(2000, 0, 1, 12)) / 31557600000 : null
 }
 
 function normalizeDetectorParam(det: string | null): string {
@@ -338,7 +347,7 @@ export default function ExploreWorkspace() {
                 parallaxMas: source.parallax_mas ?? null,
                 pmraMasYr: source.pmra_mas_yr ?? null,
                 pmdecMasYr: source.pmdec_mas_yr ?? null,
-                refEpoch: source.ref_epoch ?? null,
+                refEpoch: observationEpoch(currentOverlays.spherex_obs_date),
               }]
             : []
         })
@@ -409,13 +418,26 @@ export default function ExploreWorkspace() {
   }, [identify, setSelectedObject])
 
   function identifyAt(x: number, y: number, width: number, height: number) {
-    if (!selectedFrame?.cutout_fits_url) {
-      setIdentifyError('This observation does not provide a cutout FITS URL.')
-      return
+    if (!selectedFrame) return
+    const { raDeg, decDeg } = pixelToWorldTan(x, y, {
+      centerRaDeg: effectiveRa, centerDecDeg: effectiveDec,
+      nx: width, ny: height, pixelScaleArcsec: selectedFrame.pixel_scale_arcsec,
+    })
+    const positionId = `SPX-${raDeg.toFixed(6)}${decDeg >= 0 ? '+' : ''}${decDeg.toFixed(6)}`
+    // Start spectroscopy at the clicked pixel without waiting for external catalogues.
+    const picked: SelectedObjectState = {
+      objectId: positionId, displayName: positionId, catalogueSource: 'spherex_wcs',
+      raDeg, decDeg, raHms: formatRaHms(raDeg), decDms: formatDecDms(decDeg),
+      obsId: selectedFrame.obs_id, obsDate: selectedFrame.date_iso, pixelPx: { x, y },
     }
+    setSelectedObject(picked)
 
     const seq = ++selectionSeqRef.current
     setIdentifyError('')
+    if (!selectedFrame.cutout_fits_url) {
+      identify.reset()
+      return
+    }
     identify
       .mutateAsync({
         cutout_fits_url: selectedFrame.cutout_fits_url,
@@ -426,15 +448,27 @@ export default function ExploreWorkspace() {
         center_ra: effectiveRa,
         center_dec: effectiveDec,
         fov_arcmin: parsedFov,
-        refine_centroid: true,
+        target_ra_deg: raDeg,
+        target_dec_deg: decDeg,
+        refine_centroid: false,
       })
       .then((res) => {
         if (seq !== selectionSeqRef.current) return
-        setSelectedObject(selectedFromIdentifyResponse(res, { obsId: selectedFrame.obs_id }))
+        const resolved = selectedFromIdentifyResponse(res, { obsId: selectedFrame.obs_id })
+        const epoch = observationEpoch(res.date_obs)
+        const matched = resolved.catalogStatus === 'matched' && epoch != null &&
+          (resolved.pmraMasYr != null || resolved.pmdecMasYr != null)
+        setSelectedObject({
+          ...resolved, raDeg, decDeg, objectId: positionId,
+          displayName: resolved.catalogStatus === 'ambiguous' ? positionId : resolved.displayName,
+          refEpoch: matched ? epoch : null,
+          pmraMasYr: matched ? resolved.pmraMasYr : null,
+          pmdecMasYr: matched ? resolved.pmdecMasYr : null,
+        })
       })
       .catch((err) => {
         if (seq !== selectionSeqRef.current) return
-        setIdentifyError(err instanceof Error ? err.message : 'Object identification failed.')
+        setIdentifyError(err instanceof Error ? err.message + '. Using clicked coordinates.' : 'Using clicked coordinates.')
       })
   }
 
@@ -442,8 +476,12 @@ export default function ExploreWorkspace() {
     const seq = ++selectionSeqRef.current
     setIdentifyError('')
 
-    const mRa = marker.raDeg ?? effectiveRa
-    const mDec = marker.decDeg ?? effectiveDec
+    if (marker.raDeg == null || marker.decDeg == null) {
+      identifyAt(marker.x, marker.y, width, height)
+      return
+    }
+    const mRa = marker.raDeg
+    const mDec = marker.decDeg
     const optimistic: SelectedObjectState = {
       objectId: marker.kind === 'gaia' ? `GAIA-${marker.id}` : marker.id,
       displayName: marker.kind === 'gaia' ? `Gaia DR3 ${marker.id}` : `AllWISE ${marker.id}`,
@@ -462,8 +500,8 @@ export default function ExploreWorkspace() {
       gMag: marker.gMag ?? null,
       bpRp: marker.bpRp ?? null,
       parallaxMas: marker.parallaxMas ?? null,
-      pmraMasYr: marker.pmraMasYr ?? null,
-      pmdecMasYr: marker.pmdecMasYr ?? null,
+      pmraMasYr: marker.refEpoch != null ? marker.pmraMasYr : null,
+      pmdecMasYr: marker.refEpoch != null ? marker.pmdecMasYr : null,
       refEpoch: marker.refEpoch ?? null,
       w1Mag: marker.w1Mag ?? null,
       w2Mag: marker.w2Mag ?? null,
@@ -504,10 +542,15 @@ export default function ExploreWorkspace() {
         setSelectedObject({
           ...optimistic,
           ...resolved,
-          pmraMasYr: resolved.pmraMasYr ?? optimistic.pmraMasYr,
-          pmdecMasYr: resolved.pmdecMasYr ?? optimistic.pmdecMasYr,
+          // Enrichment must not switch the clicked catalogue entry to a neighbouring match.
+          objectId: optimistic.objectId,
+          displayName: resolved.catalogStatus === 'matched' && resolved.simbadMainId
+            ? resolved.simbadMainId : optimistic.displayName,
+          raDeg: mRa, decDeg: mDec,
+          pmraMasYr: optimistic.pmraMasYr,
+          pmdecMasYr: optimistic.pmdecMasYr,
           parallaxMas: resolved.parallaxMas ?? optimistic.parallaxMas,
-          refEpoch: resolved.refEpoch ?? optimistic.refEpoch,
+          refEpoch: optimistic.refEpoch,
           gMag: resolved.gMag ?? optimistic.gMag,
           bpRp: resolved.bpRp ?? optimistic.bpRp,
           w1Mag: resolved.w1Mag ?? optimistic.w1Mag,
@@ -542,21 +585,46 @@ export default function ExploreWorkspace() {
     [identify, setSelectedObject],
   )
 
+  const spectrumRef = useRef<HTMLDivElement>(null)
   const handleViewSpectrum = useCallback(() => {
+    if (spectrumRef.current) {
+      spectrumRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
     const next = new URLSearchParams(params)
     next.set('tab', 'analysis')
     setParams(next)
+    requestAnimationFrame(() => spectrumRef.current?.scrollIntoView({ block: 'start' }))
   }, [params, setParams])
 
   // Identify matching preset target name if any
   const currentTargetName = PRESET_TARGETS.find(
-    (t) => Math.abs(Number(t.ra) - effectiveRa) < 0.01 && Math.abs(Number(t.dec) - effectiveDec) < 0.01
+    (t) => Number(t.ra) === effectiveRa && Number(t.dec) === effectiveDec
   )?.name
 
   const activeRa = selectedObject?.raDeg ?? effectiveRa
   const activeDec = selectedObject?.decDeg ?? effectiveDec
   const activeTargetName = selectedObject?.displayName ?? currentTargetName
-  const isDefaultTarget = !selectedObject
+  const spectra = (
+    <div ref={spectrumRef} className="scroll-mt-20">
+      {selectedObject || currentTargetName ? (
+        <SPHERExSpectralGraph
+          ra={activeRa}
+          dec={activeDec}
+          objectId={selectedObject?.objectId}
+          targetName={activeTargetName}
+          isDefaultTarget={!selectedObject}
+          pmraMasYr={selectedObject?.pmraMasYr}
+          pmdecMasYr={selectedObject?.pmdecMasYr}
+          refEpoch={selectedObject?.refEpoch}
+        />
+      ) : (
+        <p className="rounded-xl border border-slate-700 bg-[#0b1020] p-4 text-sm text-slate-300">
+          Click a source in the sky image to see its infrared spectrum.
+        </p>
+      )}
+    </div>
+  )
 
   return (
     <div className="space-y-6">
@@ -790,16 +858,7 @@ export default function ExploreWorkspace() {
         <div className="space-y-5 min-w-0">
           {activeTab === 'analysis' ? (
             <div className="space-y-6">
-              <SPHERExSpectralGraph
-                ra={activeRa}
-                dec={activeDec}
-                objectId={selectedObject?.objectId}
-                targetName={activeTargetName}
-                isDefaultTarget={isDefaultTarget}
-                pmraMasYr={selectedObject?.pmraMasYr}
-                pmdecMasYr={selectedObject?.pmdecMasYr}
-                refEpoch={selectedObject?.refEpoch}
-              />
+              {spectra}
               <div className="rounded-2xl border border-observatory-border/80 bg-observatory-surface/60 p-4 space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-observatory-muted">
                   Spatial Reference (Observation Sky Viewer)
@@ -819,6 +878,7 @@ export default function ExploreWorkspace() {
                     overlayMarkers={overlayMarkers}
                     identifiedObject={currentIdentify}
                     onIdentify={identifyAt}
+                    onViewSpectrum={handleViewSpectrum}
                     onSelectOverlayMarker={handleSelectOverlayMarker}
                     onClearSelection={clearSelection}
                   />
@@ -828,8 +888,8 @@ export default function ExploreWorkspace() {
           ) : activeTab === 'timelapse' ? (
             <div className="space-y-6">
               <SPHERExTimeLapseViewer
-                ra={effectiveRa}
-                dec={effectiveDec}
+                ra={activeRa}
+                dec={activeDec}
                 fovArcmin={parsedFov}
                 targetName={activeTargetName}
                 selectedObject={selectedObject}
@@ -853,6 +913,7 @@ export default function ExploreWorkspace() {
                     overlayMarkers={overlayMarkers}
                     identifiedObject={currentIdentify}
                     onIdentify={identifyAt}
+                    onViewSpectrum={handleViewSpectrum}
                     onSelectOverlayMarker={handleSelectOverlayMarker}
                     onClearSelection={clearSelection}
                   />
@@ -877,6 +938,7 @@ export default function ExploreWorkspace() {
                   overlayMarkers={overlayMarkers}
                   identifiedObject={currentIdentify}
                   onIdentify={identifyAt}
+                  onViewSpectrum={handleViewSpectrum}
                   onSelectOverlayMarker={handleSelectOverlayMarker}
                   onClearSelection={clearSelection}
                 />
@@ -966,20 +1028,11 @@ export default function ExploreWorkspace() {
 
               {/* Full-Width Large Analysis Section for Spectral Graphs / Time-Lapse */}
               <div className="space-y-6 pt-2">
-                <SPHERExSpectralGraph
-                  ra={activeRa}
-                  dec={activeDec}
-                  objectId={selectedObject?.objectId}
-                  targetName={activeTargetName}
-                  isDefaultTarget={isDefaultTarget}
-                  pmraMasYr={selectedObject?.pmraMasYr}
-                  pmdecMasYr={selectedObject?.pmdecMasYr}
-                  refEpoch={selectedObject?.refEpoch}
-                />
+                {spectra}
 
                 <SPHERExTimeLapseViewer
-                  ra={effectiveRa}
-                  dec={effectiveDec}
+                  ra={activeRa}
+                  dec={activeDec}
                   fovArcmin={parsedFov}
                   targetName={activeTargetName}
                   selectedObject={selectedObject}

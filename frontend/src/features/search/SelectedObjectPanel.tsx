@@ -34,7 +34,7 @@ export default function SelectedObjectPanel({
           </span>
         </div>
         <p className="text-xs text-observatory-muted">
-          No source clicked yet. Analysis defaults to the original search center (
+          No source clicked yet. Search center (
           <span className="font-mono text-slate-300">
             {searchRa.toFixed(5)}°, {searchDec.toFixed(5)}°
           </span>

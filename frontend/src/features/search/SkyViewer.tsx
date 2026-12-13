@@ -53,6 +53,7 @@ type Props = {
     target_px?: PixelPoint
   } | null
   onIdentify?: (x: number, y: number, width: number, height: number) => void
+  onViewSpectrum?: () => void
   onSelectOverlayMarker?: (marker: OverlayMarker, width: number, height: number) => void
   onClearSelection?: () => void
 }
@@ -104,6 +105,7 @@ export default function SkyViewer({
   overlayMarkers = [],
   identifiedObject,
   onIdentify,
+  onViewSpectrum,
   onSelectOverlayMarker,
   onClearSelection,
 }: Props) {
@@ -525,7 +527,7 @@ export default function SkyViewer({
             <p className={`font-mono font-bold ${hoveredMarker.kind === 'gaia' ? 'text-blue-300' : 'text-amber-300'}`}>
               {hoveredMarker.kind === 'gaia' ? `Gaia DR3 ${hoveredMarker.id}` : `AllWISE ${hoveredMarker.id}`}
             </p>
-            {hoveredMarker.label && (
+            {hoveredMarker.label && !hoveredMarker.label.includes(hoveredMarker.id) && (
               <p className="text-white font-semibold">{hoveredMarker.label}</p>
             )}
             <p className="mt-0.5 font-mono text-[10px] text-slate-300">
@@ -568,6 +570,12 @@ export default function SkyViewer({
             )}
             {selectedObject?.snr !== undefined && (
               <span>SNR {selectedObject.snr.toFixed(1)}</span>
+            )}
+            {onViewSpectrum && selectedObject && (
+              <button type="button" onClick={onViewSpectrum}
+                className="rounded bg-cyan-600 px-2 py-1 text-xs font-semibold text-white hover:bg-cyan-500">
+                View spectrum
+              </button>
             )}
             {onClearSelection && (
               <button

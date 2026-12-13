@@ -241,3 +241,39 @@ def test_nearby_sources_return_distinct_spectra_and_true_black_isolation():
             assert g0.getpixel((g0.width - 1, g0.height - 1)) == (0, 0, 0)
             # GIF format quantizes frame delay to 10ms ticks (325ms -> 320ms)
             assert abs(int(gif.info.get("duration", 0)) - 325) <= 10
+
+
+def test_position_spectra_use_selected_pixels_and_exclude_fallback(monkeypatch, tmp_path):
+    """Two picks in one non-preset field must use different apertures, even offline."""
+    monkeypatch.setattr(conn, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(conn, "FIXTURES_DIR", tmp_path)
+    frames = {}
+    observations = []
+    for i, (mjd, date) in enumerate([(60800, "2025-05-05"), (60980, "2025-11-01")]):
+        key = f"obs-{i}"
+        frames[key] = _make_controlled_mef(
+            date, sources=[(27, 31, 1.0 + i), (65, 66, 6.0 - i)], seed=50 + i
+        )
+        observations.append(dict(obs_id=key, cutout_fits_url=key, detector="3", date_iso=date, mjd=mjd))
+    monkeypatch.setattr(conn, "search_spherex_observations", lambda *a, **kw: observations)
+    monkeypatch.setattr(conn, "read_spherex_mef", lambda url, **kw: frames[url])
+    with TestClient(app) as client:
+        def spectrum(x, y):
+            coord = frames["obs-0"]["wcs"].pixel_to_world(x, y)
+            result = client.post("/api/spectra/compare", json={"ra": coord.ra.deg, "dec": coord.dec.deg})
+            assert result.status_code == 200, result.text
+            return result.json()
+
+        first = spectrum(27, 31)
+        second = spectrum(65, 66)
+        assert first["spectrum_png_url"] != second["spectrum_png_url"]
+        assert first["epoch_spectra"][0]["raw_points"][0]["flux"] < second["epoch_spectra"][0]["raw_points"][0]["flux"]
+        for result, sign in [(first, 1), (second, -1)]:
+            pairs = [c for c in result["difference_spectrum_102"] if c["comparable"]]
+            assert len(pairs) == 1 and pairs[0]["delta_flux"] * sign > 0
+        frames["obs-1"]["is_synthetic"] = True
+        partial = spectrum(27, 31)
+        assert partial["epoch_spectra"][1]["directly_measured_count"] == 0
+        assert not any(c["comparable"] for c in partial["difference_spectrum_102"])
+        frames["obs-0"]["is_synthetic"] = True
+        assert spectrum(27, 31)["insufficient_coverage"]

@@ -576,7 +576,6 @@ def extract_epoch_spectrum(
         if manual_positions_by_obs and obs_id in manual_positions_by_obs:
             m_ra, m_dec = manual_positions_by_obs[obs_id]
             target_ep = SkyCoord(ra=float(m_ra) * u.deg, dec=float(m_dec) * u.deg, frame="icrs")
-            refine = False
         else:
             target_ep = _propagate_skycoord_to_obs(
                 coord,
@@ -585,16 +584,17 @@ def extract_epoch_spectrum(
                 pmdec_mas_yr=pmdec_mas_yr,
                 ref_epoch=ref_epoch,
             )
-            refine = True
         try:
             m = extract_source_at_radec(
                 ob["cutout_fits_url"],
                 target_ep,
-                refine_centroid=refine,
-                max_centroid_shift_px=1.6,
+                # Lock the aperture to the requested position (or its propagated position).
+                # Re-centering in every band can silently switch to a brighter neighbour.
+                refine_centroid=False,
                 allow_out_of_footprint=True,
             )
-            if m.get("out_of_footprint") or not m.get("is_usable"):
+            # A generated fallback image is not an observation of the clicked source.
+            if m.get("is_synthetic") or m.get("out_of_footprint") or not m.get("is_usable"):
                 return None
             return {
                 "obs_id": obs_id,
@@ -631,16 +631,10 @@ def extract_epoch_spectrum(
     )
     direct_count = sum(1 for c in channels_102 if c["directly_measured"])
     origins = {p.get("data_origin") for p in raw_points if p.get("data_origin")}
-    any_synth = any(bool(p.get("is_synthetic")) for p in raw_points)
-    all_synth = bool(raw_points) and all(bool(p.get("is_synthetic")) for p in raw_points)
-    if not raw_points:
-        data_origin = "Insufficient Archive Coverage"
-    elif all_synth:
-        data_origin = "Synthetic Fallback FITS (offline demonstration)"
-    elif any_synth:
-        data_origin = "Mixed NASA IRSA FITS & Synthetic Fallback"
-    else:
-        data_origin = next(iter(origins), "NASA/IPAC IRSA SPHEREx Level-2 FITS")
+    data_origin = (
+        next(iter(origins), "NASA/IPAC IRSA SPHEREx Level-2 FITS")
+        if raw_points else "Insufficient Archive Coverage"
+    )
 
     meas_lams = [c["wavelength_um"] for c in channels_102 if c["directly_measured"]]
     return {
@@ -709,7 +703,7 @@ def render_spectrum_comparison_png(
     flux_unit_mode: str = "mjy_sr",
 ) -> str:
     key = hashlib.sha256(
-        f"spec_v2_{ra_deg:.5f}_{dec_deg:.5f}_{earlier_epoch['epoch_id']}_{later_epoch['epoch_id']}_{flux_unit_mode}".encode()
+        f"spec_v3_{ra_deg:.7f}_{dec_deg:.7f}_{earlier_epoch['epoch_id']}_{later_epoch['epoch_id']}_{flux_unit_mode}".encode()
     ).hexdigest()[:16]
     out_png = conn.CACHE_DIR / f"spectrum_{key}.png"
 
@@ -726,7 +720,7 @@ def render_spectrum_comparison_png(
         ax.tick_params(colors="#cbd5e1", labelsize=8.5)
         ax.grid(True, color="#1e293b", linestyle="--", linewidth=0.6, alpha=0.8)
 
-    epochs_to_plot = all_epochs if (all_epochs and len(all_epochs) >= 2) else [earlier_epoch, later_epoch]
+    epochs_to_plot = all_epochs or [earlier_epoch, later_epoch]
     palette = [("#38bdf8", "o"), ("#f59e0b", "s"), ("#10b981", "^"), ("#a855f7", "D")]
     use_ujy = flux_unit_mode == "ujy"
     unit_lbl = "uJy (aperture integrated)" if use_ujy else "MJy/sr (surface brightness)"
@@ -771,7 +765,10 @@ def render_spectrum_comparison_png(
         for text in leg.get_texts():
             text.set_color("#e2e8f0")
 
-    d_pts = [d for d in diff_102 if d.get("comparable") and (d.get("delta_flux_ujy") if use_ujy else d.get("delta_flux")) is not None]
+    delta_key = "delta_flux_ujy" if use_ujy else "delta_flux"
+    d_pts = [] if earlier_epoch["epoch_id"] == later_epoch["epoch_id"] else [
+        d for d in diff_102 if d.get("comparable") and d.get(delta_key) is not None
+    ]
     ax2.axhline(0.0, color="#64748b", linestyle="-", linewidth=1.0)
     if d_pts:
         dxs = [float(d["wavelength_um"]) for d in d_pts]

@@ -37,6 +37,7 @@ describe('Scientific UI workflows', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -113,7 +114,7 @@ describe('Scientific UI workflows', () => {
         const includeRecon = Boolean(body.include_model_reconstruction)
         const mkChannels = (fluxBase: number) =>
           Array.from({ length: 102 }, (_, idx) => {
-            const direct = idx < 10
+            const direct = idx < 11 && idx !== 4
             return {
               channel: idx + 1,
               detector: idx < 17 ? 'D1' : 'D2',
@@ -199,6 +200,23 @@ describe('Scientific UI workflows', () => {
     expect(traces1[0].connectgaps).toBe(false)
     expect(traces1[0].y?.filter((v) => v === null).length).toBe(92)
 
+    expect(requestedBodies[0]).toMatchObject({ flux_unit_mode: 'mjy_sr', use_demo_fixture: false })
+    const plots = plotlyMockState.react.mock.calls
+    expect(plots).toHaveLength(3)
+    for (const [, traces] of plots) {
+      expect(traces[0].y[4]).toBeNull()
+      expect(traces[0].error_y.visible).toBe(false)
+      expect(traces[1].line.dash).toBe('dash')
+      expect(traces[1].x).toEqual([0.87, 0.95, null])
+    }
+    expect(plots[1][1]).toHaveLength(4)
+    expect(plots[2][1][0].y[0]).toBeCloseTo(0.4)
+    fireEvent.click(screen.getByLabelText(/Dashed lines/i))
+    expect(plots.at(-1)?.[1]).toHaveLength(1)
+    fireEvent.click(screen.getByLabelText(/Error bars/i))
+    expect(plots.at(-1)?.[1][0].error_y.visible).toBe(true)
+    expect(requestedBodies).toHaveLength(1)
+
     // Switch to nearby distinct selected object
     rerender(
       <QueryClientProvider client={client}>
@@ -218,9 +236,11 @@ describe('Scientific UI workflows', () => {
     expect(requestedBodies.length).toBe(2)
     expect(requestedBodies[1].ra).toBeCloseTo(269.6123, 4)
     expect(requestedBodies[1].object_id).toBe('GAIA-999')
+    expect(screen.queryByText(/Barnard's Star/)).not.toBeInTheDocument()
   })
 
   it('DifferenceAnalysis renders zero-candidate explanation, noise threshold, legend, and spectral warning', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     server.use(
       http.post('*/api/images/difference', () =>
         HttpResponse.json({
@@ -436,6 +456,8 @@ describe('Scientific UI workflows', () => {
 
     await waitFor(() => expect(screen.getByText(/1 of 2 frames marked \(1 skipped\)/i)).toBeInTheDocument())
 
+    expect(tlRequests).toHaveLength(1)
+    expect(screen.getByAltText(/SPHEREx obs-2/i)).toBeInTheDocument()
     // Isolate Source submits manual_marks payload
     fireEvent.click(screen.getByRole('button', { name: /Isolate Source/i }))
     await waitFor(() => expect(tlRequests.some((r) => r.isolate_moving_object === true)).toBe(true))
